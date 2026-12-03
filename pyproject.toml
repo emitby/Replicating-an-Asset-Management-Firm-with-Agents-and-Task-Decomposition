@@ -15,7 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-notebook = ["ipykernel>=6.29", "jinja2>=3.1"]  # download_prices.ipynb: Jupyter kernel, pandas .style tables
+notebook = ["ipykernel>=6.29", "jinja2>=3.1"]  # the research notebooks: Jupyter kernel, pandas .style tables
 
 [tool.setuptools.packages.find]
 include = ["strategy*", "evals*"]

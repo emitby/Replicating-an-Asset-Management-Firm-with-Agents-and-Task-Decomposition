@@ -9,7 +9,7 @@ Six Claude agents (`claude-opus-5-5`). Each one:
 | Agent | Effort | Why an LLM | Tools |
 |---|---|---|---|
 | **Data Agent** | low | Reads the quality report and decides what is a real problem | `fetch_prices`, `check_data_quality`, `save_dataset` |
-| **Research Agent** (2 rounds) | medium | Decides what to examine, interprets 84 results, writes findings with pros and cons for the PM | Round 1: `run_grid`, `strategy_detail`, `save_research`. Round 2: `get_proposals`, `run_strategy`, `strategy_detail`, `save_research` |
+| **Research Agent** (2 rounds) | medium | Decides what to examine, interprets the 225-cell grid (regions, neighbours, halves, twins), writes findings with pros and cons for the PM | Round 1: `run_grid`, `strategy_detail`, `save_research`. Round 2: `get_proposals`, `run_strategy`, `strategy_detail`, `save_research` |
 | **Portfolio Manager Agent** (2 rounds) | medium | Judges the trade-offs, designs the 5 new parameter sets, explains each decision, writes the meeting | Round 1: `get_results`, `strategy_detail`, `select_top5`, `propose_strategies`. Round 2: `get_results`, `strategy_detail`, `finalize`, `write_meeting` |
 | **Analytics Agent** | medium | Chooses and writes the findings an investment committee reads | `compute_metrics`, `calendar_and_growth`, `portfolio_fit`, `save_analytics` |
 | **Team Agent** | low | Invents a credible, varied fictional team | `submit_team` |

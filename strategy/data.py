@@ -9,7 +9,7 @@ import hashlib
 import numpy as np
 import pandas as pd
 
-from strategy.config import ALLOWED_TICKERS, RATE_TICKER, UNIVERSE
+from strategy.config import ALLOWED_TICKERS, ETFS, RATE_TICKER
 from strategy.paths import CACHE_DIR, DATA_CACHE_DIR, confine, write_text
 
 RAW_CACHE = DATA_CACHE_DIR / "prices_raw.csv"
@@ -106,6 +106,8 @@ def clean(df):
     """Keep days on which every ETF in the universe traded (the notebook's ``dropna()``), and
     carry the T-bill yield forward over its own holidays (0 before it exists).
 
+    CASH is not a column here: it is a constant price that the ranking engine adds itself.
+
     Args:
         df: raw adjusted closes, one column per ticker, including ``^IRX``.
 
@@ -115,17 +117,17 @@ def clean(df):
     Raises:
         DataError: a universe ticker or ``^IRX`` is missing, too little history, or a non-positive price.
     """
-    for t in (*UNIVERSE, RATE_TICKER):
+    for t in (*ETFS, RATE_TICKER):
         if t not in df.columns:
             raise DataError(f"Dataset is missing {t}.")
-    out = df.dropna(subset=list(UNIVERSE)).copy()
+    out = df.dropna(subset=list(ETFS)).copy()
     # Yahoo returns the current session as a row while the market is open. Its "close" is
     # an intraday price, so only completed sessions (before today) are kept.
     out = out[out.index.normalize() < pd.Timestamp.today().normalize()]
     out[RATE_TICKER] = out[RATE_TICKER].ffill().fillna(0.0)
     if len(out) < MIN_YEARS * 252:
         raise DataError(f"Only {len(out)} usable rows; need about {MIN_YEARS} years.")
-    if (out[list(UNIVERSE)] <= 0).any().any():
+    if (out[list(ETFS)] <= 0).any().any():
         raise DataError("Non-positive prices found.")
     return out
 
@@ -137,7 +139,7 @@ def dataset_hash(df):
 def synthetic_prices(years=12, seed=7):
     """Deterministic fake market for tests and offline evals (no network).
 
-    Each universe ETF follows a random walk with its own drift, volatility and a slow
+    Each downloaded ETF of the universe follows a random walk with its own drift, volatility and a slow
     sinusoidal trend (so that rankings change over time); ``^IRX`` wanders between 0% and 6%.
 
     Args:
@@ -145,15 +147,14 @@ def synthetic_prices(years=12, seed=7):
         seed: random seed.
 
     Returns:
-        A DataFrame with the universe columns plus ``^IRX``.
+        A DataFrame with the ETF columns (no CASH) plus ``^IRX``.
     """
     rng = np.random.default_rng(seed)
     idx = pd.bdate_range("2014-01-01", periods=years * 252)
     t = np.arange(len(idx))
     df = pd.DataFrame(index=idx)
     params = {"SPY": (0.0004, 0.011, 0.0), "QQQ": (0.0005, 0.014, 0.5), "TLT": (0.0001, 0.009, 3.0),
-              "IEF": (0.0001, 0.004, 2.5), "GLD": (0.0002, 0.010, 1.7), "USO": (0.0000, 0.022, 4.1),
-              "JNK": (0.0002, 0.005, 1.1)}
+              "IEF": (0.0001, 0.004, 2.5), "GLD": (0.0002, 0.010, 1.7), "USO": (0.0000, 0.022, 4.1)}
     for name, (drift, vol, phase) in params.items():
         trend = 0.0008 * np.sin(t / 300.0 + phase)
         df[name] = 100 * np.exp(np.cumsum(drift + trend + vol * rng.standard_normal(len(idx))))

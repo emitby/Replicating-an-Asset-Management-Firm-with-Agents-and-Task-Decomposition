@@ -1,7 +1,7 @@
 """Presentation Agent: writes the slides of the "Agentic Capital Management Strategy Presentation".
 
 The agent writes slides into fixed sections (executive summary, strategy, round
-1, PM selection, round 2, risk, diversification). Every slide is guardrail-
+1, PM selection, round 2, drivers, risk, diversification). Every slide is guardrail-
 checked when added. `build_deck` enforces the deck's required content, saves
 the slides to deck.json and calls `pdf.build_from_run`, which renders the whole
 PDF (code pages, tables, decision log, meeting, team, disclosures) from saved
@@ -16,7 +16,7 @@ from strategy.charts import CHART_KINDS, REQUIRED_CHARTS, ChartData, render
 from strategy.guardrails import check_text, persona_mentions
 from strategy.paths import write_json
 from strategy.pdf import SECTION_LIMITS, SECTIONS, SUBTITLE, TITLE, build_from_run
-from strategy.ranking import rule_text
+from strategy.ranking import rule_text, top_n_with_twins
 
 MAX_BULLETS, MAX_TITLE, MAX_BULLET = 6, 80, 240
 # What each section must say, checked on the section's combined text (lower case). Each entry is
@@ -24,12 +24,20 @@ MAX_BULLETS, MAX_TITLE, MAX_BULLET = 6, 80, 240
 SECTION_RULES = {
     # User requirement: correlation with SPY is highlighted wherever the strategy's benefits are explained.
     "executive_summary": [("compare with SPY", ("spy",)), ("correlation with SPY", ("correlat",))],
-    "round1": [("at least one 'Pro:' bullet", ("pro:",)), ("at least one 'Con:' bullet", ("con:",))],
+    "round1": [("at least one 'Pro:' bullet", ("pro:",)), ("at least one 'Con:' bullet", ("con:",)),
+               # User question: does the clustering of the top cells offset the luck of one goal-seeked cell?
+               ("whether the best cells sit in a broad strong region or are isolated peaks",
+                ("region", "cluster", "neighbo", "isolated"))],
     "pm_selection": [("explain the selection rule (total return)", ("total return",))],
-    "round2": [("say what the proposals changed (lookback or moving average)", ("lookback", "moving average", "sma"))],
+    "round2": [("say what the proposals changed (lookback or moving average)", ("lookback", "moving average", "sma",
+                                                                               "ma term"))],
+    # User questions: why does it work, and does it limit drawdowns?
+    "drivers": [("the holdings that drove the return", ("uso", "gld", "tlt", "qqq", "ief", "oil", "gold", "treasur")),
+                ("how it did in SPY's worst months", ("worst month",))],
     "risk": [("drawdowns", ("drawdown",)), ("no trading costs", ("cost",)),
              ("selection with hindsight across many tested strategies", ("hindsight", "in-sample", "selection bias")),
-             ("the long/short result", ("short",))],
+             ("single-asset concentration (one holding at a time, e.g. oil)", ("concentrat", "single", "one asset",
+                                                                              "one etf", "oil"))],
     "diversification": [("diversification", ("diversif",)), ("correlation with SPY", ("correlat",)),
                         # Balance on the page itself, not only in the footer (visual review: the section was one-sided).
                         ("a caveat on the same slides: hindsight selection or the years it lagged SPY",
@@ -39,7 +47,7 @@ SECTION_RULES = {
 PROMPT = """You are the Presentation Agent at Agentic Capital Management. You write the slides of the "{title}" for an investment committee. Code renders the PDF and owns these pages, so do NOT write slides for them: page 1 (how the agents produced the deck), the workflow flowchart, the harness/hooks and guardrails/evals pages, the simulated strategy meeting, the decision log of the Research <-> Portfolio Manager exchange, the two analysis-table pages, the team pages and the disclosures.
 
 The strategy: {rule}
-The process: the Research Agent backtested every combination, the Portfolio Manager Agent picked the top 5 by total return vs SPY, proposed 5 new parameter sets, the Research Agent ran them, and any that beat the weakest of the top 5 replaced it.
+The process: the Research Agent backtested every MA term x lookback combination, the Portfolio Manager Agent picked the top 5 distinct strategies by total return vs SPY (settings with identical monthly picks, "twins", count once), proposed 5 new parameter sets beyond the grid, the Research Agent ran them, and any that beat the weakest of the top 5 replaced it.
 
 Steps:
 1. Call list_metrics and get_dialogue. Read them fully.
@@ -50,12 +58,13 @@ Steps:
 
 Section content:
 - executive_summary: what was tested, the final line-up and how it compares with SPY and QQQ, its correlation with SPY (the corr_spy figures), and the main trade-off.
-- strategy: how the ranking works, the signals, the lookbacks and the three portfolio rules.
-- round1: what the {n} strategies showed, with 'Pro:' and 'Con:' bullets (start the bullet with them).
-- pm_selection: how the PM chose the top 5 (highest total return) and why it proposed each new parameter set.
+- strategy: how the monthly ranking works: the SMA term and lookback (both in months), the single holding, and CASH (held only when every ETF's moving average is falling).
+- round1: what the {n} settings showed, with 'Pro:' and 'Con:' bullets (start the bullet with them). Say whether the best cells sit in a broad strong region (the neighbourhood figures in round1_robustness) or are isolated peaks, and how they ranked in each half of the window: a single best cell from a large search is partly luck, a strong region less so.
+- pm_selection: how the PM chose the top 5 (highest total return, twins counted once) and why it proposed each new parameter set.
 - round2: what the proposals changed and whether they replaced anything.
-- risk: drawdowns and volatility vs SPY, no trading costs, the strategies were selected with hindsight from many tested on one period, and how the long/short variant did.
-- diversification: a positive, persuasive marketing section on how this strategy can fit in a diversified portfolio, for example as a satellite next to a core equity holding: its rotation across stocks, bonds, gold, oil and credit, its correlations, and the SPY blend. Lead with the correlation with SPY (corr_spy): it is the core of the diversification case; contrast it with QQQ's correlation with SPY. Be enthusiastic but factual, and keep one balancing bullet on these slides (the results were selected with hindsight, and the years it lagged SPY). Describe; don't instruct the reader ("investors could", not "diversify").
+- drivers: why it worked, from drivers in list_metrics: which holdings drove the return (months held and compounded return by asset), how it did in SPY's worst months, and what it held in its own worst months. Use the holdings chart.
+- risk: drawdowns and volatility vs SPY and QQQ (say plainly whether its max drawdown is deeper or shallower than theirs), no trading costs, single-asset concentration (one holding at a time, including oil), and that the strategies were selected with hindsight from many tested on one period.
+- diversification: a positive, persuasive marketing section on how this strategy can fit in a diversified portfolio, for example as a satellite next to a core equity holding: its rotation across stocks, bonds, gold, oil and cash, its correlations, and the SPY blend. Lead with the correlation with SPY (corr_spy): it is the core of the diversification case; contrast it with QQQ's correlation with SPY. Be enthusiastic but factual, and keep one balancing bullet on these slides (the results were selected with hindsight, and the years it lagged SPY). Describe; don't instruct the reader ("investors could", not "diversify").
 
 Rules:
 - Quote only numbers from list_metrics or get_dialogue, exactly as displayed (percentages to 1 decimal, ratios to 2), or rounded further. Never compute new numbers (no differences, sums or averages of your own).
@@ -90,6 +99,10 @@ def build(ctx):
         final = ctx.pm["final"]["final"]
         r1 = ctx.research[1]["ids"]
         an = ctx.analytics
+        distinct, twins = top_n_with_twins(ctx.scores, len(r1), r1, views.stream_keys(ctx))
+        top10 = views.ranked(ctx, distinct[:10])
+        for r in top10:
+            r["twins"] = twins[r["id"]]
         keep = ("total_return", "cagr", "volatility", "max_drawdown", "sharpe", "correlation", "beta",
                 "up_capture", "down_capture")
         windows = {w: {"start": an["windows"][w]["start"], "end": an["windows"][w]["end"],
@@ -102,10 +115,13 @@ def build(ctx):
             "benchmarks": views.benchmarks(ctx),
             "final_lineup": views.ranked(ctx, final),
             "round1_top5": views.ranked(ctx, [p["id"] for p in ctx.pm["top5"]]),
-            "round1_top10": views.ranked(ctx, r1)[:10],
-            "round1_bottom5": views.ranked(ctx, r1)[-5:],
+            "round1_top10_distinct": top10,
+            "round1_bottom5": views.ranked(ctx, distinct)[-5:],
+            "round1_distinct_return_streams": len(distinct),
             "round1_beating_spy": int((ctx.scores.loc[r1, "excess_vs_spy"] > 0).sum()),
+            "round1_beating_qqq": int((ctx.scores.loc[r1, "total_return"] > ctx.scores.at["QQQ", "total_return"]).sum()),
             "round1_families": display(ctx.facts.get("round1_family", {})),
+            "round1_robustness": display(ctx.facts.get("robustness", {})),
             "proposals": views.ranked(ctx, [p["id"] for p in ctx.pm["proposals"]]),
             "replacements": [{"added": views.row(ctx, r["added"]), "removed": views.row(ctx, r["removed"])}
                              for r in ctx.pm["final"]["replacements"]],
@@ -118,6 +134,7 @@ def build(ctx):
                 "correlation": {s: {a: f"{v:.2f}" for a, v in row.items()} for s, row in fit["correlation"].items()},
                 "blends": {s: display({k: v for k, v in m.items() if k in keep}) for s, m in fit["blends"].items()},
                 "spy_alone": display({k: v for k, v in fit["spy"].items() if k in keep})},
+            "drivers": display(an["attribution"]),
             "analytics_findings": an["findings"],
             "costs_modeled": "none (no trading costs, fees or taxes)",
         }
@@ -215,8 +232,9 @@ def build(ctx):
     section = {"type": "string", "enum": list(SECTIONS)}
     chart = {"type": "string", "enum": list(CHART_KINDS)}
     tools = [
-        Tool("list_metrics", "Every verified figure for the slides: final line-up, rounds, by-period metrics, calendar "
-             "years, portfolio fit, analytics findings.", schema(), list_metrics),
+        Tool("list_metrics", "Every verified figure for the slides: final line-up, rounds, grid robustness, by-period "
+             "metrics, calendar years, portfolio fit, drivers (holdings and stress months), analytics findings.",
+             schema(), list_metrics),
         Tool("get_dialogue", "The Research <-> Portfolio Manager messages and decisions, and the meeting script.",
              schema(), get_dialogue),
         Tool("get_team", "The fictional team (for context only; never name them on slides).", schema(), get_team),

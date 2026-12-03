@@ -83,9 +83,17 @@ def _numeric_leaves(obj):
 
 
 class NumberIndex:
-    """All values agents may cite, in raw and percent form."""
+    """All values agents may cite, in raw and percent form.
 
-    def __init__(self, *sources, constants=(), years=(1990, 2100)):
+    Args:
+        sources: computed results (nested dicts/lists); every numeric leaf is citable, also x100.
+        constants: configured values citable in any form (e.g. the grid size).
+        params: strategy parameters (MA terms, lookbacks in months), citable only as bare whole
+            numbers: no decimals and no unit, so "a 7-month SMA" passes but an invented "7%" does not.
+        years: range of whole numbers treated as calendar years.
+    """
+
+    def __init__(self, *sources, constants=(), params=(), years=(1990, 2100)):
         vals = set()
         for src in sources:
             for v in _numeric_leaves(src):
@@ -93,6 +101,7 @@ class NumberIndex:
         vals.update(float(c) for c in constants)
         vals.update(float(c) for c in WORD_CONSTANTS)
         self.values = sorted(vals)
+        self.params = {float(p) for p in params}
         self.years = years
 
     def matches(self, number, decimals):
@@ -131,6 +140,8 @@ def unsupported_numbers(text, index):
     for value, decimals, raw, unit in extract_numbers(text):
         if decimals == 0 and unit is None and index.years[0] <= value <= index.years[1]:
             continue  # a calendar year
+        if decimals == 0 and unit is None and value in index.params:
+            continue  # a strategy parameter written as a bare integer ("7-month SMA", "MA 7")
         if not (index.matches(value, decimals) or index.matches(abs(value), decimals)):
             bad.append(raw)
     return bad

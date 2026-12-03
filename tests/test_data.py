@@ -35,13 +35,18 @@ def test_ticker_allowlist():
         validate_tickers(["SPY", "TSLA"])
     with pytest.raises(DataError):
         validate_tickers(["IWM"])                                  # not in this strategy's universe
-    assert validate_tickers(["QQQ", "TLT", "GLD", "USO", "JNK", "^IRX"]) == ["QQQ", "TLT", "GLD", "USO", "JNK", "^IRX"]
+    with pytest.raises(DataError):
+        validate_tickers(["JNK"])                                  # dropped from the universe (Winning Strategy)
+    with pytest.raises(DataError):
+        validate_tickers(["CASH"])                                 # synthetic: added by the engine, never fetched
+    assert validate_tickers(["QQQ", "TLT", "GLD", "USO", "^IRX"]) == ["QQQ", "TLT", "GLD", "USO", "^IRX"]
 
 
 def test_clean_requires_every_universe_etf():
-    df = synthetic_prices(years=12).drop(columns="JNK")
-    with pytest.raises(DataError, match="JNK"):
+    df = synthetic_prices(years=12).drop(columns="USO")
+    with pytest.raises(DataError, match="USO"):
         clean(df)
+    assert "CASH" not in clean(synthetic_prices(years=12)).columns
 
 
 def test_quality_report_flags_split_like_jump():

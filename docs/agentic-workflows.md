@@ -7,7 +7,7 @@ An asset manager's research process becomes a sequence of agents, each with one 
 | Firm function | Agent | Hand-off artifact | Checked by |
 |---|---|---|---|
 | Market data | Data Agent | `prices.csv`, `data_report.json` | `validate_data` |
-| Quant research (round 1) | Research Agent | `research.json` (84 scored strategies, findings) | `validate_research(1)` |
+| Quant research (round 1) | Research Agent | `research.json` (225 scored strategies, robustness, findings) | `validate_research(1)` |
 | Portfolio management (round 1) | Portfolio Manager Agent | `pm.json` (top 5, 5 proposals) | `validate_pm(1)` |
 | Quant research (round 2) | Research Agent | `research.json` (+5 strategies, findings) | `validate_research(2)` |
 | Portfolio management (round 2) | Portfolio Manager Agent | `pm.json` (final 5, decisions, meeting) | `validate_pm(2)` |
@@ -17,21 +17,21 @@ An asset manager's research process becomes a sequence of agents, each with one 
 
 ## The back-and-forth, in one real run
 
-From run `20261029-082045-eval1`:
+From run `20261203-091227`:
 
-1. **Research → PM.** After running all 84 strategies, the Research Agent reported:
-   - the Top 1 rule with a 20-day SMA and a 15-day lookback led, at 834.9%;
-   - the Top 3 mix with the same signal had the best risk profile (Sharpe 1.01, max drawdown −27.5%);
-   - the long/short family failed;
-   - results were sensitive to the lookback.
-2. **PM → Research.** The PM selected the top 5 by total return; code confirmed the set. For each pick it wrote a rationale, a pro and a con. It then proposed 5 parameter sets to probe the edges of what worked: a 20-day lookback between the two best, 10- and 30-day SMAs, a 20-day Top 3 mix, and a 180-day SMA next to the 200-day winner.
-3. **Research → PM.** Only the 20-day lookback held up, at 836.4%. Moving the SMA to 10 or 30 days roughly halved the return.
+1. **Research → PM.** After running all 225 settings (186 distinct return streams), the Research Agent reported:
+   - the top cell, MA7-LB9 (twin of MA9-LB7), returned 586.3% against 249.6% for SPY and 407.7% for QQQ;
+   - strength is regional: all 24 cells within 2 steps of MA7-LB9 beat SPY (mean 446.9%, min 317.9%);
+   - drawdowns were deeper than buy & hold (−42.2% to −43.3% vs −33.7% for SPY);
+   - the top cell is partly luck: it ranked 3 of 225 in the first half but 56 in the second;
+   - short-MA cells are fragile (MA1-LB8's neighbours fall to 110.7%).
+2. **PM → Research.** The PM selected the top 5 distinct strategies by total return, with twins counted once; code confirmed the set. For each pick it wrote a rationale, a pro and a con. It then proposed 5 settings **beyond the 15 × 15 grid** to test whether the strong region continues: MA9-LB16, MA7-LB18, MA16-LB8, MA18-LB6 and MA1-LB16.
+3. **Research → PM.** None held up. The best, MA16-LB8, returned 338.8%, and two proposals trailed SPY. Returns fell as soon as either parameter passed 15 months, which marks the edge of the plateau.
 4. **PM's final call.**
-   - Code applied the rule: Top 1 / 20d SMA / 20d replaced Top 3 mix / 20d SMA / 15d.
-   - The PM explained each decision, including the cost of the change: the removed strategy had the best Sharpe.
-   - The PM flagged the narrow peak as possible overfitting and named next steps: sub-period checks, a cost estimate, and a second look at the Top 3 mix.
+   - Code applied the rule: no proposal beat the weakest finalist (MA6-LB6, 548.1%), so the round-1 top 5 stood.
+   - The PM explained each keep with its pro and con, including that MA8-LB8 holds almost the same assets as MA7-LB9 and adds little diversification.
 
-In the three live trials the final line-ups were nearly identical. The loop converged on the 20-day-SMA region each time.
+All four live runs (the example and three eval trials) ended with the same final line-up. The PMs' proposals differed, but all went beyond 15 months and none beat the bar.
 
 ## Why the hand-offs are reliable
 
@@ -39,10 +39,10 @@ In the three live trials the final line-ups were nearly identical. The loop conv
 - **Decisions with right answers are made in code.** The ranking and the replacement rule can't be argued with; the PM explains them.
 - **Agents can't invent numbers.** Every sentence is checked against the computed results when it is saved, and again before the PDF is built.
 - **Errors are recoverable.** A rejected call returns the reason, and the agent fixes it and resubmits. In the example run:
-  - `save_research` was rejected twice for numbers it couldn't support (for example, a leader-change count it had computed itself);
-  - `propose_strategies` was rejected once, because a 200-day SMA over 210 days couldn't trade from the window start;
-  - `finalize` was rejected once, for an uncomputed number;
+  - `write_feedback` was rejected once, and so were `save_analytics` and `build_deck`;
   - every rejection was corrected on the next turn.
+
+  In earlier runs, `propose_strategies` was rejected for settings that couldn't trade from the window start, and `save_research` for numbers the agent had computed itself.
 - **Hooks and the sandbox bound what any tool can do,** whatever the agent asks for.
 
 ## Rebuildable output
@@ -51,9 +51,9 @@ The PDF is the last, deterministic step. Everything it needs is saved, so `build
 
 ## Cost profile
 
-A run takes about 5 minutes and about $1.20. The Presentation and PM agents cost the most:
+A run takes about 5 minutes and $1.05–1.33. The Presentation and PM agents cost the most:
 
-- the PM re-reads its 84-row results table across turns;
+- the PM re-reads its top-20 results table across turns;
 - the Presentation Agent reads all metrics and the dialogue.
 
 Per-tool costs are in [tools-and-tokens.md](tools-and-tokens.md).

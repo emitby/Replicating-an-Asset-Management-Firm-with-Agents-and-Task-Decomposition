@@ -8,19 +8,21 @@ findings an investment committee reads. Findings are guardrail-checked on save.
 from strategy.agents import views
 from strategy.agents.display import display
 from strategy.agents.runtime import Agent, Tool, ToolError, schema
-from strategy.analytics import calendar_year_returns, compute_window, growth_of, portfolio_fit, report_series
+from strategy.analytics import (attribution, calendar_year_returns, compute_window, growth_of, portfolio_fit,
+                                report_series)
 from strategy.config import WINDOWS
 from strategy.guardrails import check_text
 from strategy.paths import write_json
-from strategy.ranking import rule_text
+from strategy.ranking import rule_text, run_strategy
 
-PROMPT = """You are the Analytics Agent at Agentic Capital Management, an AI-run research pipeline. The Portfolio Manager Agent has chosen {top} final strategies from a month-end ETF ranking family. The rule: {rule}
+PROMPT = """You are the Analytics Agent at Agentic Capital Management, an AI-run research pipeline. The Portfolio Manager Agent has chosen {top} final strategies from a monthly top-ETF rotation family. The rule: {rule}
 
 Your job:
 1. Compute metrics for the final strategies, SPY and QQQ over every window: {windows} (SI = the whole common backtest window). 1Y shows the one-year total return.
 2. Run calendar_and_growth: calendar-year returns and the growth of $10,000.
 3. Run portfolio_fit: each final strategy's correlation with SPY, QQQ, TLT and GLD, and a blend of {spy_w}% SPY + {strat_w}% strategy against SPY alone.
-4. Save 5 to 9 findings: one sentence each, specific and balanced. Cover returns against SPY and QQQ, risk (drawdowns, volatility), how results vary by period, and at least one finding on how the strategies could fit in a diversified portfolio (correlation or the blend). An investment committee will read them.
+4. Run drawdowns_and_attribution: what each strategy held and what each holding earned, its returns in SPY's worst months, its own worst months, and what it held through its maximum drawdown.
+5. Save 5 to 9 findings: one sentence each, specific and balanced. Cover returns against SPY and QQQ; which holdings drove the outperformance; whether the rotation limited drawdowns (state plainly how its max drawdown compares with SPY's and QQQ's, and how it did in SPY's worst months); how results vary by period; and at least one finding on how the strategies could fit in a diversified portfolio (correlation or the blend). An investment committee will read them.
 
 Rules: quote numbers exactly as the tools display them (percentages to 1 decimal, ratios to 2), or rounded further. Never compute new numbers yourself: no differences, averages or ratios that a tool didn't return. Saving checks every number and rejects any it can't find in the results. Don't promise future returns."""
 
@@ -87,11 +89,30 @@ def build(ctx):
                 "blends": {sid: display({k: v for k, v in m.items() if k in keep}) for sid, m in result["blends"].items()},
                 "spy_alone": display({k: v for k, v in result["spy"].items() if k in keep})}
 
+    def drivers():
+        ids = final_ids()
+        ctx.record("drawdowns_and_attribution")
+        for sid in ids:
+            if sid not in ctx.picks:   # picks aren't saved; recompute after a reload
+                ctx.picks[sid] = run_strategy(ctx.prices[list(cfg.etfs)], ctx.specs[sid], cfg.universe)[1]
+        result = attribution(ctx.returns, ctx.picks, ids)
+        # The asset held in each scored holding month (opening date -> ticker), for the holdings chart
+        held = {sid: {str(d.date()): row[0] for d, row in views.scored_picks(ctx.picks[sid], ctx.window_start).iterrows()}
+                for sid in ids}
+        ensure()
+        with ctx.lock:
+            ctx.analytics["attribution"] = result
+            ctx.analytics["held"] = held
+        return {"labels": labels(), "note": "Months are holding months (month-end to month-end close), labelled "
+                "by the month they end in. Drawdown depth here is from daily closes.",
+                "strategies": {sid: display(a) for sid, a in result.items()}}
+
     def save(findings):
         missing = [w for w in WINDOWS if w not in (ctx.analytics or {}).get("windows", {})]
         if missing:
             raise ToolError(f"Compute every window first; missing {missing}.")
-        for key, tool in (("calendar_years", "calendar_and_growth"), ("portfolio_fit", "portfolio_fit")):
+        for key, tool in (("calendar_years", "calendar_and_growth"), ("portfolio_fit", "portfolio_fit"),
+                          ("attribution", "drawdowns_and_attribution")):
             if key not in ctx.analytics:
                 raise ToolError(f"Run {tool} first.")
         if not 5 <= len(findings) <= 9:
@@ -117,6 +138,9 @@ def build(ctx):
              schema(), calendar_and_growth),
         Tool("portfolio_fit", "Correlations with SPY, QQQ, TLT and GLD, and a SPY + strategy blend vs SPY alone.",
              schema(), fit),
+        Tool("drawdowns_and_attribution", "For each final strategy: months held and compounded return by asset, "
+             "its returns in SPY's 10 worst months, its 3 worst months, and what it held through its max drawdown.",
+             schema(), drivers),
         Tool("save_analytics", "Save analytics with 5-9 one-sentence findings. Numbers are verified.",
              schema({"findings": {"type": "array", "items": {"type": "string"}, "minItems": 5, "maxItems": 9}},
                     ["findings"]), save),

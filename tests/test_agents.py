@@ -54,7 +54,7 @@ def test_pipeline_runs_every_stage_and_writes_every_artifact(offline_run):
 
 def test_pm_loop_follows_the_rules(offline_run):
     ctx = offline_run
-    assert [p["id"] for p in ctx.pm["top5"]] == top_n(ctx.scores, 5, ctx.research[1]["ids"])
+    assert [p["id"] for p in ctx.pm["top5"]] == top_n(ctx.scores, 5, ctx.research[1]["ids"], views.stream_keys(ctx))
     assert len(ctx.pm["proposals"]) == 5
     assert len(ctx.pm["final"]["final"]) == 5
     assert [d["from"] for d in ctx.dialogue] == ["Research Agent", "Portfolio Manager Agent", "Research Agent",
@@ -64,7 +64,7 @@ def test_pm_loop_follows_the_rules(offline_run):
 def test_all_strategies_scored_on_identical_dates(offline_run):
     ctx = offline_run
     ids = [c for c in ctx.returns.columns if c in ctx.specs]
-    assert len(ids) == 89
+    assert len(ids) == 230
     assert ctx.returns[ids].notna().all().all()
 
 
@@ -72,12 +72,29 @@ def test_all_strategies_scored_on_identical_dates(offline_run):
 
 def test_research_round1_tools(round1_ctx):
     ctx = round1_ctx
-    assert len(ctx.research[1]["ids"]) == 84
-    assert ctx.window_start == common_start({s.id: run_strategy(ctx.prices[list(ctx.cfg.ranking.universe)], s)[0]
-                                             for s in grid(ctx.cfg.ranking)})
-    detail = tool(ctx, research_agent, "strategy_detail", 1)(id="T1-SMA20-15d")
-    assert set(detail["share_of_months_each_etf_led"]) <= set(ctx.cfg.ranking.universe)
-    assert "T1-SMA20-15d" in ctx.facts["leader_share"]
+    cfg = ctx.cfg.ranking
+    assert len(ctx.research[1]["ids"]) == 225
+    assert ctx.window_start == common_start({s.id: run_strategy(ctx.prices[list(cfg.etfs)], s, cfg.universe)[0]
+                                             for s in grid(cfg)})
+    detail = tool(ctx, research_agent, "strategy_detail", 1)(id="MA7-LB9")
+    assert set(detail["share_of_months_each_asset_held"]) <= set(cfg.universe)
+    assert "MA7-LB9" in ctx.facts["leader_share"]
+    robust = ctx.facts["robustness"]["strategies"]
+    assert len(robust) == 5 and all(r["within_1"]["cells"] >= 3 for r in robust.values())
+
+
+def test_only_strategies_shown_to_agents_are_citable(round1_ctx):
+    """A real figure of a grid cell no agent was shown is rejected (the guardrail stays tight with 225 cells)."""
+    ctx = round1_ctx
+    shown = set(top_n(ctx.scores, 20, ctx.research[1]["ids"], views.stream_keys(ctx)))
+    hidden = [i for i in ctx.research[1]["ids"] if i not in shown and i not in ctx.facts.get("leader_share", {})]
+    index = ctx.number_index()
+    visible = ctx.scores.loc[sorted(shown)[0], "total_return"] * 100
+    assert index.matches(round(visible, 1), 1)
+    # find a hidden cell whose total return no citable value happens to match, and check it is rejected
+    unmatched = [i for i in hidden if not index.matches(round(ctx.scores.at[i, "total_return"] * 100, 1), 1)]
+    assert unmatched, "every hidden figure collided with a citable one"
+    assert len(unmatched) > len(hidden) / 2
 
 
 def test_research_findings_need_pros_cons_and_real_numbers(workdir, prices):
@@ -92,17 +109,17 @@ def test_research_findings_need_pros_cons_and_real_numbers(workdir, prices):
 
 def test_research_round2_only_runs_pm_proposals(round1_ctx):
     ctx = round1_ctx
-    ids = top_n(ctx.scores, 5, ctx.research[1]["ids"])
+    ids = top_n(ctx.scores, 5, ctx.research[1]["ids"], views.stream_keys(ctx))
     tool(ctx, pm_agent, "get_results", 1)(round=1)
     tool(ctx, pm_agent, "select_top5", 1)(picks=[{"id": i, "rationale": "r.", "pro": "p.", "con": "c."} for i in ids])
-    props = [{"portfolio": "Top 1", "sma": s, "lookback_days": d, "hypothesis": "h.", "pro": "p.", "con": "c."}
-             for s, d in ((20, 10), (10, 15), (30, 20), (40, 25), (60, 45))]
+    props = [{"ma": m, "lookback": lb, "hypothesis": "h.", "pro": "p.", "con": "c."}
+             for m, lb in ((16, 3), (16, 6), (17, 5), (3, 16), (6, 18))]
     tool(ctx, pm_agent, "propose_strategies", 1)(proposals=props, message_to_research="Run these.")
     run = tool(ctx, research_agent, "run_strategy", 2)
     with pytest.raises(ToolError, match="not one of"):
-        run(portfolio="Top 3 mix", sma=20, lookback_days=10)
-    out = run(portfolio="Top 1", sma=20, lookback_days=10)
-    assert out["id"] == "T1-SMA20-10d" and "beats_weakest_top" in out
+        run(ma=3, lookback=17)
+    out = run(ma=16, lookback=3)
+    assert out["id"] == "MA16-LB3" and "beats_weakest_top" in out and "same_picks_as" in out
     with pytest.raises(ToolError, match="Run every proposal"):
         tool(ctx, research_agent, "save_research", 2)(round=2, message_to_pm="x",
                                                        findings=["Pro: a.", "Pro: b.", "Con: c.", "Con: d."])
@@ -113,7 +130,7 @@ def test_research_round2_only_runs_pm_proposals(round1_ctx):
 def test_pm_must_pick_the_true_top5(round1_ctx):
     ctx = round1_ctx
     tool(ctx, pm_agent, "get_results", 1)(round=1)
-    wrong = top_n(ctx.scores, 6, ctx.research[1]["ids"])[1:]
+    wrong = top_n(ctx.scores, 6, ctx.research[1]["ids"], views.stream_keys(ctx))[1:]
     with pytest.raises(ToolError, match="not"):
         tool(ctx, pm_agent, "select_top5", 1)(picks=[{"id": i, "rationale": "r.", "pro": "p.", "con": "c."} for i in wrong])
 
@@ -121,24 +138,32 @@ def test_pm_must_pick_the_true_top5(round1_ctx):
 def test_pm_proposals_validated(round1_ctx):
     ctx = round1_ctx
     tool(ctx, pm_agent, "get_results", 1)(round=1)
-    ids = top_n(ctx.scores, 5, ctx.research[1]["ids"])
+    ids = top_n(ctx.scores, 5, ctx.research[1]["ids"], views.stream_keys(ctx))
     tool(ctx, pm_agent, "select_top5", 1)(picks=[{"id": i, "rationale": "r.", "pro": "p.", "con": "c."} for i in ids])
     propose = tool(ctx, pm_agent, "propose_strategies", 1)
 
     def props(*specs):
-        return [{"portfolio": p, "sma": s, "lookback_days": d, "hypothesis": "h.", "pro": "p.", "con": "c."}
-                for p, s, d in specs]
-    ok = [("Top 1", 20, 10), ("Top 1", 10, 15), ("Top 1", 30, 20), ("Top 1", 40, 25)]
+        return [{"ma": m, "lookback": lb, "hypothesis": "h.", "pro": "p.", "con": "c."} for m, lb in specs]
+    ok = [(16, 3), (16, 6), (17, 5), (3, 16)]
     with pytest.raises(ToolError, match="already run"):
-        propose(proposals=props(*ok, ("Top 1", 20, 15)), message_to_research="x")
+        propose(proposals=props(*ok, (7, 9)), message_to_research="x")
     with pytest.raises(ToolError, match="more history"):
-        propose(proposals=props(*ok, ("Top 1", 250, 365)), message_to_research="x")
+        propose(proposals=props(*ok, (24, 24)), message_to_research="x")
     with pytest.raises(ToolError, match="exactly 5"):
         propose(proposals=props(*ok), message_to_research="x")
-    # a proposal may cite its own parameters ("a 40-day SMA over 25 days"), but not invented statistics
+    # a proposal may cite its parameters as whole months ("a 6-month SMA"), but not invented statistics,
+    # not even single-digit percentages that happen to equal a parameter
+    index = ctx.number_index()
+    invented = next(v / 10 for v in range(400, 900) if not index.matches(v / 10, 1))   # provably not a real value
     with pytest.raises(ToolError, match="not found"):
-        propose(proposals=props(*ok, ("Top 1", 60, 45)), message_to_research="These should return 54.3%.")
-    assert propose(proposals=props(*ok, ("Top 1", 60, 45)), message_to_research="Try a 60-day SMA over 45 days.")
+        propose(proposals=props(*ok, (6, 18)), message_to_research=f"These should return {invented:.1f}%.")
+    # a valid parameter value (e.g. a 19-month lookback) is citable as whole months, not as a precise percentage
+    param = next(p for p in sorted(ctx.cfg.ranking.params(), reverse=True) if not index.matches(p, 1))
+    with pytest.raises(ToolError, match="not found"):
+        propose(proposals=props(*ok, (6, 18)), message_to_research=f"Expect about {param}.0% a month.")
+    assert propose(proposals=props(*ok, (6, 18)), message_to_research=f"Compare a {param}-month lookback later.")
+    ctx.pm.pop("proposals")
+    assert propose(proposals=props(*ok, (6, 18)), message_to_research="Try a 6-month SMA over 18 months.")
 
 
 def test_meeting_rules(offline_run):

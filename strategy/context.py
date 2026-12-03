@@ -93,19 +93,26 @@ class RunContext:
         """Every number agents may cite: computed results plus configured constants.
 
         Sources are the scores table (full precision), other computed facts shown to agents,
-        the analytics, the PM's computed replacement figures, the parameters of the PM's
-        proposals, and the dataset row count. The guardrail accepts any of these at the
-        rounding the text uses.
+        the analytics, the PM's computed replacement figures and the dataset row count. The
+        guardrail accepts any of these at the rounding the text uses. Strategy parameters (MA
+        terms and lookbacks, in months) are accepted only as bare whole numbers
+        (`RankingConfig.params`).
 
         Args:
             extra: additional citable constants (e.g. the parameters of proposals being validated).
         """
-        scores = self.scores.to_dict() if self.scores is not None else {}
+        from strategy.ranking import citable_ids, grid, stream_key
+        scores = {}
+        if self.scores is not None:
+            # Only the strategies agents are shown (see `ranking.citable_ids`), not all 225 grid cells.
+            r1 = [s.id for s in grid(self.cfg.ranking) if s.id in self.scores.index]
+            keys = {c: stream_key(self.returns[c]) for c in r1}
+            shown = citable_ids(self.scores, r1, keys, self.pm, self.facts)
+            scores = self.scores.loc[[i for i in self.scores.index if i in shown]].to_dict()
         data_facts = {"rows": (self.data_report or {}).get("cleaned_rows")}
         replacements = (self.pm.get("final") or {}).get("replacements", [])
-        params = {v for p in self.pm.get("proposals", []) for v in (p["sma"], p["lookback_days"])}
         return NumberIndex(scores, self.facts, self.analytics or {}, replacements, data_facts,
-                           constants=self.cfg.ranking.constants() | params | set(extra))
+                           constants=self.cfg.ranking.constants() | set(extra), params=self.cfg.ranking.params())
 
     def load_artifacts(self, src_dir):
         """Load saved artifacts from an earlier run (to re-run a later stage or rebuild the PDF).
@@ -127,8 +134,7 @@ class RunContext:
             self.returns = pd.read_csv(src / "strategy_returns.csv", index_col=0, parse_dates=True)
         if (src / "research.json").exists():
             saved = read_json(src / "research.json")
-            self.specs = {sid: StrategySpec(d["portfolio"], d["sma"], d["lookback_days"])
-                          for sid, d in saved["strategies"].items()}
+            self.specs = {sid: StrategySpec(d["ma"], d["lookback"]) for sid, d in saved["strategies"].items()}
             self.scores = pd.DataFrame(saved["scores"]).T
             self.window_start = pd.Timestamp(saved["window_start"])
             self.research = {int(k): v for k, v in saved["rounds"].items()}

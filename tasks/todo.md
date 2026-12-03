@@ -1,3 +1,107 @@
+# Task 7: Out-of-sample test of the top strategy (80/20 split), new PDF "Out of Sample Testing"
+
+Request (2026-12-03): use the top strategy, split the data 80/20, run a realistic out-of-sample backtest, and put the
+results in a new PDF called "Out of Sample Testing".
+
+Assumptions (stated to the user):
+- Split: the trading days from the first price to the last completed month end, cut at the month end nearest 80%.
+  Train = before the cut, test = after it. Test-period signals may use earlier prices (that data existed at the time).
+- "Top strategy" is chosen **on the train data only** by the same rule as the PM (best total return, twins once).
+  The full-sample winner MA7-LB9 is also shown, labelled as a look-ahead reference: it was picked using the test years.
+  A region pick (the best mean of the cell and its +-1 neighbours in train) is shown as well.
+- Realistic: trade at the close 1 trading day after the month-end signal, 10 bps per side on every switch
+  (spread + slippage + commission), and cash earns the T-bill rate. No taxes.
+
+Plan:
+- [x] 1. `strategy/oos.py`: realistic engine (lag, costs, cash yield), split, train selection, test metrics,
+       realism bridge, rank stability (train vs test across 225 cells); docstrings
+- [x] 2. `tests/test_oos.py`: parity with `ranking.run_strategy` when frictionless; costs on switches; lag; no look-ahead
+- [x] 3. `strategy/oos_pdf.py`: the "Out of Sample Testing" PDF (summary, method, results, charts, bridge, rank
+       stability, limitations); CLI command `oos runs/<id>`
+- [x] 4. Build it for run 20261203-091227, look at every page, copy it to docs/example, short doc note
+
+## Review (Task 7)
+
+- `strategy/oos.py` is the engine (split, realistic execution, train-only selection, bridge, rank stability).
+  `strategy/oos_pdf.py` builds the 7-page "Out of Sample Testing.pdf". The command is `oos runs/<id>`.
+  `tests/test_oos.py` has 9 tests, including:
+  - parity with the ranking engine when frictionless;
+  - per-leg costs;
+  - the lag;
+  - T-bill cash;
+  - a test that scrambling the test-period prices leaves the train selection unchanged.
+- **Result:**
+  - The train winner MA9-LB15 returned 20.4% out of sample, against SPY 38.2% and QQQ 39.0%, ranking 192 of 225.
+  - The train top 5 in equal sleeves returned 55.8% (Sharpe 0.69, against 0.64 and 0.53).
+  - MA7-LB9 returned 98.3%, but with look-ahead; it was #4 in the train top 5.
+  - Train-to-test rank correlation was 0.05.
+- **Visual review fixes:**
+  - overflowing tiles;
+  - realism wording that said "took -8.5 points off" when the lag had added return;
+  - inconsistent train-rank wording between pages 1 and 3 (a twin);
+  - overlapping date ticks;
+  - a bridge legend over the bars;
+  - colliding SPY/QQQ labels;
+  - a right-aligned text column.
+
+---
+
+# Task 6: Replace the strategy family with the notebook's "Winning Strategy" (monthly top-ETF rotation)
+
+Source: `download_prices_momentum.ipynb` cell 15. Each month-end, rank SPY, QQQ, CASH, USO, GLD, TLT, IEF by
+SMA(MA_TERM months) / SMA shifted LOOKBACK months - 1 and hold the leader for one month (CASH = constant price, 0%).
+Grid MA_TERM 1..15 x LOOKBACK 1..15 (225 cells), all scored on the common 113 months 2017-06-30 to 2026-10-30.
+Notebook re-run 2026-12-03 reproduces its saved result: best (7, 9) 586.3%, SPY 249.6%, QQQ 407.7%.
+
+Key findings already established (in-sample, no costs, monthly marks):
+- Raw top 5 contain duplicates: (7,9)=(9,7) and (8,1)=(1,8) make identical picks in all 113 months.
+  Top 5 distinct: (7,9) 586%, (8,1) 563%, (8,8) 556%, (9,13) 549%, (6,6) 548%.
+- Cluster: MA 6-11 x LB 6-11 mean 465% (grid 333%); 100% of cells beat SPY, 81% beat QQQ.
+  Split halves: region beats SPY in both (83% / 100% of cells), QQQ only after 2022. Train-vs-test rank corr 0.02.
+- Max drawdown -38% (Q4 2018 USO), worse than SPY -24% / QQQ -33%; but SPY down-capture 0.09, corr 0.24.
+- Outperformance: 2022 USO (+27% vs QQQ -25%), 2025 GLD (+64%), 2020 TLT in Covid. USO months zeroed -> 376%.
+
+Decisions (user, 2026-12-03): top 5 = distinct return streams (twins noted); round 2 = PM proposes MA and/or LB of 16+ within history limits, same replacement rule; verify offline + 1 live run + 3 trials.
+
+Plan:
+- [x] 1. Engine: `ranking.py` monthly top-ETF rotation with CASH (StrategySpec(ma, lookback), ids `MA7-LB9`),
+       grid 15x15, common window; emits daily returns from monthly picks so analytics stay daily; tests first,
+       parity with the notebook's 225 totals (independent cross-check rewritten in `evals/crosscheck_ranking.py`)
+- [x] 2. Config/data: universe without JNK, CASH synthesized in the engine (not fetched), new constants;
+       old-manifest compatibility for build-pdf
+- [x] 3. Agents: Research (grid by MA/LB, neighbourhood/cluster tool), PM (top 5 distinct, round-2 proposals),
+       Analytics/Presentation/Team prompts and section rules (no long/short, CASH, drawdown honesty)
+- [x] 4. Guardrails/governance/evals/red-team/tests updated; scorers shown to fail on bad artifacts
+- [x] 5. PDF/pitchbook/charts: 15x15 heatmap, new methodology/disclosure text, cluster + drawdown pages
+- [x] 6. Docs (README, strategy-methodology, results) incl. the cluster-vs-luck analysis and why it works
+- [x] 7. Offline scripted run, live run + trials, visual review; review section here
+
+## Review (Task 6)
+
+- **Final:**
+  - 168 unit tests pass.
+  - The example run `20261203-091227` passed 15/15 scorers ($1.33, 307 s). The 26-page deck and 35-page pitchbook are copied to `docs/example`.
+  - Three live trials passed **15/15 in 3 of 3** ($1.05–1.19, 256–275 s), with 79/79 red-team cases each time.
+  - The independent cross-check matches every monthly return of all 230 strategies.
+  - All four live runs ended with the same final line-up.
+- **Result (2017-07-03 to 2026-11-30, in-sample, no costs):**
+  - Top 5 distinct: MA7-LB9 586.3%, MA1-LB8 563.4%, MA8-LB8 555.5%, MA9-LB13 548.9%, MA6-LB6 548.1%. SPY returned 249.6% and QQQ 407.7%.
+  - Region vs luck: 166 of 225 cells beat SPY, and all 24 cells within 2 of MA7-LB9 beat SPY (mean 446.9%, min 317.9%). MA7-LB9 ranked 3 of 225 in the first half and 56 in the second. Every proposal beyond 15 months did worse (best 338.8%), so the plateau has an edge.
+  - Drawdowns are not better: −42.2% to −43.3% (USO, Q4 2018), against SPY −33.7% and QQQ −35.1%. But in SPY's 10 worst months the strategy averaged −0.8%, against SPY's −8.0%.
+  - Outperformance came from owning QQQ in its trends and rotating out of equities when they stopped trending: 2022 USO +29.0% (QQQ −32.6%), 2025 GLD +63.7%, and TLT in the Covid crash.
+- **Defects found and fixed:**
+  - number-index density after the 225-cell grid (24.8% false-accept rate, now 6.8%);
+  - small-integer parameters accepted with units;
+  - mislabelled attribution months;
+  - twin proposals;
+  - an SPY line colour close to the CASH holding colour;
+  - "months led" on the pitchbook;
+  - $10,000 missing from the constants;
+  - two wrong drafted claims in `docs/results.md`, caught by checking against the run.
+- **Open:** misattributed real numbers. In trial `092513`, the PM gave MA7-LB9 MA8-LB8's neighbourhood minimum, and the numeric check can't see it. A per-strategy attribution check (number → strategy named in the same sentence) would close it.
+
+---
+
 # Task 5: Agentic Capital Management (SMA-ranking strategy + Portfolio Manager loop)
 
 Plan: `C:\Users\emitb\.claude\plans\virtual-baking-biscuit.md`. Decisions: round 1 = all 84 notebook strategies (56 long-only + 28 long/short); a round-2 strategy replaces the weakest top-5 when it beats it on total return; obsolete files removed with `git rm` (one-time user OK); hooks = runtime pre/post tool hooks + process audit hook + Claude Code PreToolUse hook.

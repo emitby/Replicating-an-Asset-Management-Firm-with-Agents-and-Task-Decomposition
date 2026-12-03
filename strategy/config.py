@@ -1,22 +1,27 @@
 """Strategy and pipeline parameters.
 
 Every number the agents may cite that isn't a computed result comes from here
-(see `RankingConfig.constants`), so the numeric guardrail can tell a configured
-parameter ("a 200-day SMA") from an invented statistic.
+(see `RankingConfig.constants` and `RankingConfig.params`), so the numeric
+guardrail can tell a configured parameter ("a 7-month SMA") from an invented
+statistic.
 
-The strategy is the month-end ETF ranking from `download_prices.ipynb`
-("Rank on the moving average instead of the close"): at each month end, rank a
-fixed ETF universe by the % change of a signal (the close, or a simple moving
-average of it) over a trailing calendar-day lookback, and hold the leaders to
-the next month end.
+The strategy is the "Winning Strategy" of `download_prices_momentum.ipynb`: at
+each month end, rank SPY, QQQ, CASH, USO, GLD, TLT and IEF by the % change of
+their MA_TERM-month simple moving average over the last LOOKBACK months, and hold
+the single leader to the next month end. CASH is a constant price (0% return), so
+the strategy holds cash only when every ETF's moving average is falling.
 """
 
 from dataclasses import asdict, dataclass, field
 
-UNIVERSE = ("SPY", "QQQ", "TLT", "IEF", "GLD", "USO", "JNK")
+CASH = "CASH"                       # synthetic constant-price asset; never fetched, added by the engine
+# The ranked universe in the notebook's order. Order matters: on an exact tie the first ticker wins
+# (pandas `idxmax`), so this order is part of the rule and keeps the engine identical to the notebook.
+UNIVERSE = ("SPY", "QQQ", CASH, "USO", "GLD", "TLT", "IEF")
+ETFS = tuple(t for t in UNIVERSE if t != CASH)   # the tickers that are actually downloaded
 BENCHMARKS = ("SPY", "QQQ")         # buy & hold comparisons; SPY is the reference for "vs SPY"
 RATE_TICKER = "^IRX"                # 13-week T-bill yield, % annualized: the risk-free rate for Sharpe
-ALLOWED_TICKERS = (*UNIVERSE, RATE_TICKER)
+ALLOWED_TICKERS = (*ETFS, RATE_TICKER)
 
 TRADING_DAYS = 252
 
@@ -24,57 +29,66 @@ TRADING_DAYS = 252
 WINDOWS = {"1Y": 12, "3Y": 36, "5Y": 60, "SI": None}
 ANNUALIZE_FROM_MONTHS = 12          # windows shorter than this report total return only
 
-# Portfolio construction by name. A tuple is the long-only weight by rank (top 1, top 2, ...).
-# LONG_SHORT holds the Top 3 mix and shorts every other ETF with a negative trailing change.
-TOP1, TOP3, LONG_SHORT = "Top 1", "Top 3 mix", "Long top 3, short negatives"
-PORTFOLIOS = {TOP1: (1.0,), TOP3: (0.5, 0.3, 0.2), LONG_SHORT: (0.5, 0.3, 0.2)}
-
 
 @dataclass(frozen=True)
 class RankingConfig:
-    """Parameters of the month-end ranking strategy and of the two research rounds.
+    """Parameters of the monthly top-ETF rotation and of the two research rounds.
 
     Attributes:
-        universe: ETFs ranked each month end.
-        start: first date of price history (the notebook's START).
-        signals: SMA windows in trading days; 0 means the raw close (the unsmoothed baseline).
-        lookbacks: calendar days over which each signal's % change is ranked.
-        portfolios: portfolio names run in round 1 (keys of `PORTFOLIOS`).
-        top_n: how many strategies the Portfolio Manager keeps.
+        universe: assets ranked each month end (ETFs plus CASH), in tie-break order.
+        start: first date of price history (the notebook's START). It fixes when the longest
+            setting can first trade, and so the common scoring window.
+        ma_terms: round-1 SMA terms, in months (the notebook's MA_TERM grid, 1-15).
+        lookbacks: round-1 lookbacks, in months, over which the SMA's % change is ranked (1-15).
+        top_n: how many distinct strategies the Portfolio Manager keeps.
         n_proposals: how many new parameter sets the Portfolio Manager proposes for round 2.
-        sma_range, lookback_range: inclusive bounds on round-2 proposals.
+        ma_range, lookback_range: inclusive bounds on round-2 proposals, in months. Proposals must
+            also have enough history to trade over the whole common window (checked when run).
         blend_weight: strategy share in the SPY + strategy blend used for the portfolio-fit analysis.
         cost_bps: modeled trading cost (0: the notebook has none, and the deck discloses it).
     """
     universe: tuple = UNIVERSE
     start: str = "2015-01-01"
-    signals: tuple = (0, 20, 50, 200)
-    lookbacks: tuple = (15, 30, 60, 90, 120, 150, 180)
-    portfolios: tuple = (TOP1, TOP3, LONG_SHORT)
+    ma_terms: tuple = tuple(range(1, 16))
+    lookbacks: tuple = tuple(range(1, 16))
     top_n: int = 5
     n_proposals: int = 5
-    sma_range: tuple = (5, 250)
-    lookback_range: tuple = (10, 365)
+    ma_range: tuple = (1, 24)
+    lookback_range: tuple = (1, 24)
     blend_weight: float = 0.2
     cost_bps: float = 0.0
 
     @property
     def grid_size(self):
-        """Number of round-1 strategies (portfolio x signal x lookback)."""
-        return len(self.portfolios) * len(self.signals) * len(self.lookbacks)
+        """Number of round-1 strategies (MA term x lookback)."""
+        return len(self.ma_terms) * len(self.lookbacks)
+
+    @property
+    def etfs(self):
+        """The downloaded tickers of the universe (everything but CASH)."""
+        return tuple(t for t in self.universe if t != CASH)
 
     def constants(self):
-        """Parameter values agents may legitimately mention in prose.
+        """Parameter values agents may mention in prose, matched in any unit (like computed results).
 
         Returns:
-            A set of numbers: SMA windows, lookbacks, rank weights as whole percents,
-            universe and grid sizes, the round sizes, the blend split and the start year.
+            A set of numbers: universe and grid sizes, the round sizes, the blend split, the start year and
+            the $10,000 of the growth-of-$10,000 figures.
+            Strategy parameters (MA terms and lookbacks) are deliberately *not* here; see `params`.
         """
-        weights = {round(w * 100) for ws in PORTFOLIOS.values() for w in ws}
         blend = {round(self.blend_weight * 100), round((1 - self.blend_weight) * 100)}
-        return {*self.signals, *self.lookbacks, *self.sma_range, *self.lookback_range, *weights, *blend,
-                len(self.universe), self.grid_size, self.grid_size + self.n_proposals, self.top_n,
-                self.n_proposals, len(self.portfolios), len(self.signals), int(self.start[:4]), 2, 100}
+        return {*blend, len(self.universe), len(self.etfs), self.grid_size, self.grid_size + self.n_proposals,
+                self.top_n, self.n_proposals, int(self.start[:4]), 2, 100, 10_000}
+
+    def params(self):
+        """Strategy parameters (months) agents may write as bare whole numbers ("a 7-month SMA").
+
+        These are the integers 1 to the largest allowed MA term or lookback. The numeric guardrail
+        accepts them only without a decimal point or unit, so "7-month" passes but an invented "7%"
+        or "7.0%" does not: allowing every small integer as a constant would otherwise let any
+        made-up single-digit percentage through.
+        """
+        return set(range(1, max(self.ma_range[1], self.lookback_range[1]) + 1))
 
     def to_dict(self):
         """Plain-dict copy for manifests and JSON artifacts."""

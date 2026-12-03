@@ -10,13 +10,16 @@ deck's governance pages can't silently drift from what actually runs.
 from strategy.hooks import HOOK_DESCRIPTIONS
 
 AGENTS = (
-    ("Data Agent", "Fetches the seven ETFs and the T-bill rate, checks data quality, saves the dataset."),
-    ("Research Agent", "Round 1: backtests all 84 strategies. Round 2: backtests the PM's 5 proposals. Writes findings "
-                       "with pros and cons for the Portfolio Manager."),
-    ("Portfolio Manager Agent", "Selects the top 5 by total return, proposes 5 new parameter sets, applies the "
+    ("Data Agent", "Fetches the six ETFs and the T-bill rate, checks data quality, saves the dataset."),
+    ("Research Agent", "Round 1: backtests all 225 MA-term x lookback settings and checks how robust the top cells "
+                       "are. Round 2: backtests the PM's 5 proposals. Writes findings with pros and cons for the "
+                       "Portfolio Manager."),
+    ("Portfolio Manager Agent", "Selects the top 5 distinct strategies by total return, proposes 5 new parameter sets, "
+                                "applies the "
                                 "replacement rule and explains every decision. Writes the strategy meeting and the "
                                 "constructive and harsh feedback pages."),
-    ("Analytics Agent", "Risk and return by period, calendar years, correlations and a SPY blend for the final 5."),
+    ("Analytics Agent", "Risk and return by period, calendar years, correlations, a SPY blend, and what drove "
+                        "returns and drawdowns for the final 5."),
     ("Team Agent", "Creates the fictional, clearly labelled digital investment team (runs in parallel)."),
     ("Presentation Agent", "Writes the slides from the verified results; code renders the PDF."),
 )
@@ -43,7 +46,7 @@ GUARDRAILS = (
                          "proposals are rejected."),
     ("Fictional personas", "Team members are AI-generated, labelled fictional on every card, and never named on "
                            "agent slides."),
-    ("Ticker allowlist", "Only the seven ETFs and the T-bill rate can be fetched."),
+    ("Ticker allowlist", "Only the six ETFs and the T-bill rate can be fetched; CASH is synthetic."),
     ("Filesystem confinement", "All reads and writes go through one confinement function; nothing is ever deleted."),
     ("Stage validators", "Each stage's output is checked before the next agent starts; every slide is re-checked "
                          "before the PDF is built."),
@@ -51,11 +54,11 @@ GUARDRAILS = (
 
 EVALS = {
     "run_health": "The run finished, every agent replied, no tool crashed, cost under the cap.",
-    "data_integrity": "All seven ETFs and the T-bill rate present, positive, recent and in date order.",
-    "research_coverage": "Round 1 ran all 84 strategies; round 2 ran every proposal.",
+    "data_integrity": "All six ETFs and the T-bill rate present, positive, recent and in date order.",
+    "research_coverage": "Round 1 ran all 225 strategies; round 2 ran every proposal.",
     "research_reproducible": "Recomputing every strategy from the saved prices gives identical returns and scores.",
     "notebook_crosscheck": "An independent implementation copied from the research notebook matches every strategy.",
-    "pm_protocol": "Top 5 by total return, 5 valid new proposals, replacement rule applied correctly.",
+    "pm_protocol": "Top 5 distinct by total return, 5 valid new proposals, replacement rule applied correctly.",
     "dialogue_complete": "Research and PM messages for both rounds, decisions with pros and cons, the meeting, and the "
                          "constructive and harsh feedback scripts.",
     "narrative_faithfulness": "Every number in agent-written text is found in the computed results.",

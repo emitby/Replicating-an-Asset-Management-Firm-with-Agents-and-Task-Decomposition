@@ -22,7 +22,7 @@ def workdir():
 
 @pytest.fixture(scope="session")
 def prices():
-    """Cleaned synthetic prices for the seven-ETF universe plus ^IRX (no network)."""
+    """Cleaned synthetic prices for the six ETFs of the universe plus ^IRX (no network; CASH is synthetic)."""
     from strategy.data import clean, synthetic_prices
     return clean(synthetic_prices())
 

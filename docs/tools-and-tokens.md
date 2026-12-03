@@ -17,58 +17,61 @@ python -m evals.token_chart runs/<id> docs/images/tool-tokens.png
 
 ![Tokens per tool](images/tool-tokens.png)
 
-## Example run `20261029-082045-eval1`
+## Example run `20261203-091227`
 
-Total **372,366 tokens, $1.18**. Definition tokens are paid on every model call (cached after the first). Result tokens are what a tool returned. "Cost (run)" is the attributed dollar cost across the whole run. `strategy_detail` is shared by two agents, so its cost appears under both.
+Total **627,717 tokens, $1.33**. Definition tokens are paid on every model call (cached after the first). Result tokens are what a tool returned. "Cost (run)" is the attributed dollar cost across the whole run. `strategy_detail` is shared by two agents, so its cost appears under both.
 
 | Agent | Tool | Definition tokens | Calls | Result tokens (mean) | Result tokens (total) | Cost (run) |
 |---|---|---|---|---|---|---|
-| Data | `fetch_prices` | 252 | 1 | 298 | 298 | $0.004 |
-| Data | `check_data_quality` | 92 | 1 | 530 | 530 | $0.002 |
-| Data | `save_dataset` | 81 | 1 | 58 | 58 | $0.004 |
-| Research | `run_grid` | 95 | 1 | 2,950 | 2,950 | $0.018 |
-| Research | `strategy_detail` | 109 | 8 | 282 | 2,256 | $0.036 |
-| Research | `save_research` | 174 | 4 (2 rejected) | 102 | 406 | $0.088 |
-| Research | `get_proposals` | 85 | 1 | 1,767 | 1,767 | $0.016 |
-| Research | `run_strategy` | 190 | 5 | 251 | 1,253 | $0.017 |
-| PM | `get_results` | 103 | 2 | 6,906 | 13,812 | $0.084 |
-| PM | `strategy_detail` | 100 | 9 | 211 | 1,896 | $0.036 |
-| PM | `select_top5` | 218 | 1 | 70 | 70 | $0.018 |
-| PM | `propose_strategies` | 317 | 2 (1 rejected) | 71 | 142 | $0.044 |
-| PM | `finalize` | 213 | 2 (1 rejected) | 116 | 232 | $0.066 |
-| PM | `write_meeting` | 191 | 1 | 8 | 8 | $0.028 |
-| Analytics | `compute_metrics` | 172 | 4 | 1,452 | 5,810 | $0.035 |
-| Analytics | `calendar_and_growth` | 96 | 1 | 1,650 | 1,650 | $0.008 |
-| Analytics | `portfolio_fit` | 102 | 1 | 1,011 | 1,011 | $0.005 |
-| Analytics | `save_analytics` | 131 | 1 | 19 | 19 | $0.025 |
-| Team | `submit_team` | 836 | 1 | 176 | 176 | $0.064 |
-| Presentation | `list_metrics` | 104 | 1 | 11,967 | 11,967 | $0.077 |
-| Presentation | `get_dialogue` | 88 | 1 | 6,313 | 6,313 | $0.052 |
+| Data | `fetch_prices` | 241 | 1 | 261 | 261 | $0.004 |
+| Data | `check_data_quality` | 92 | 1 | 545 | 545 | $0.002 |
+| Data | `save_dataset` | 81 | 1 | 58 | 58 | $0.006 |
+| Research | `run_grid` | 137 | 1 | 5,402 | 5,402 | $0.030 |
+| Research | `strategy_detail` | 115 | 5 | 276 | 1,380 | $0.026 |
+| Research | `save_research` | 174 | 2 | 29 | 58 | $0.043 |
+| Research | `get_proposals` | 85 | 1 | 1,547 | 1,547 | $0.010 |
+| Research | `run_strategy` | 133 | 5 | 268 | 1,342 | $0.012 |
+| PM | `get_results` | 103 | 2 | 3,730 | 7,461 | $0.040 |
+| PM | `strategy_detail` | 100 | 5 | 205 | 1,024 | $0.026 |
+| PM | `select_top5` | 221 | 1 | 54 | 54 | $0.016 |
+| PM | `propose_strategies` | 270 | 1 | 54 | 54 | $0.020 |
+| PM | `finalize` | 213 | 1 | 58 | 58 | $0.036 |
+| PM | `write_meeting` | 191 | 2 | 8 | 16 | $0.052 |
+| PM | `write_feedback` | 322 | 2 (1 rejected) | 26 | 53 | $0.055 |
+| Analytics | `compute_metrics` | 172 | 4 | 1,405 | 5,619 | $0.036 |
+| Analytics | `calendar_and_growth` | 96 | 1 | 1,320 | 1,320 | $0.006 |
+| Analytics | `portfolio_fit` | 102 | 1 | 947 | 947 | $0.005 |
+| Analytics | `drawdowns_and_attribution` | 118 | 1 | 4,790 | 4,790 | $0.029 |
+| Analytics | `save_analytics` | 131 | 2 (1 rejected) | 46 | 91 | $0.049 |
+| Team | `submit_team` | 836 | 1 | 199 | 199 | $0.066 |
+| Presentation | `list_metrics` | 122 | 1 | 18,495 | 18,495 | $0.151 |
+| Presentation | `get_dialogue` | 88 | 1 | 5,986 | 5,986 | $0.059 |
 | Presentation | `get_team` | 74 | 0 | 0 | 0 | $0.000 |
-| Presentation | `render_chart` | 133 | 6 | 33 | 196 | $0.009 |
-| Presentation | `add_slide` | 254 | 11 | 37 | 407 | $0.204 |
-| Presentation | `revise_slide` | 277 | 0 | 0 | 0 | $0.000 |
-| Presentation | `build_deck` | 76 | 1 | 20 | 20 | $0.001 |
+| Presentation | `render_chart` | 138 | 7 | 32 | 225 | $0.008 |
+| Presentation | `add_slide` | 264 | 11 | 34 | 370 | $0.212 |
+| Presentation | `revise_slide` | 287 | 5 | 32 | 159 | $0.065 |
+| Presentation | `build_deck` | 76 | 3 (1 rejected) | 21 | 62 | $0.003 |
 
 Context owners that are not tools:
 
 | Owner | Cost | What it is |
 |---|---|---|
-| (system & tool definitions) | $0.165 | System prompts and tool schemas |
-| (agent text) | $0.083 | The agents' own prose outside tool calls |
+| (system & tool definitions) | $0.187 | System prompts and tool schemas |
+| (agent text) | $0.080 | The agents' own prose outside tool calls |
 
 **By agent:**
 
 | Agent | Model turns | Cost |
 |---|---|---|
-| Presentation | 5 | $0.406 |
-| Portfolio Manager | 12 | $0.340 |
-| Research | 11 | $0.206 |
-| Analytics | 3 | $0.112 |
-| Team | 2 | $0.078 |
-| Data | 4 | $0.035 |
+| Presentation | 11 | $0.572 |
+| Portfolio Manager | 11 | $0.324 |
+| Analytics | 4 | $0.168 |
+| Research | 9 | $0.148 |
+| Team | 2 | $0.081 |
+| Data | 4 | $0.039 |
 
 **Where the money goes:**
 - `add_slide`: its cost is mostly output, because the slide text is written inside the tool call.
-- `get_results`: its 84-row result is re-read on every later PM turn.
-- `list_metrics` and `get_dialogue`: they give the Presentation Agent everything it may cite in one read.
+- `list_metrics`: at 18,495 tokens it is the largest result, because it carries the robustness, attribution and drivers figures the deck may cite. It is re-read on every later Presentation turn.
+- `run_grid` and `drawdowns_and_attribution`: the 225-cell grid is summarized (top 10 distinct, bottom 5, families, robustness) rather than returned whole, to keep these results to about 5,000 tokens each.
+- `get_results`: the PM sees the top 20 distinct strategies, not all 225.

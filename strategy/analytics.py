@@ -9,6 +9,9 @@ Conventions:
 - Portfolio fit: correlations of daily returns over the scored window, and a
   blend of SPY with a strategy, rebalanced daily to fixed weights (a
   simplification that the PDF discloses).
+- Attribution works on holding months (month-end to month-end), because the
+  strategy decides once a month: what each held asset earned, the strategy in
+  SPY's worst months, and what it held through its maximum drawdown.
 """
 
 import numpy as np
@@ -148,6 +151,79 @@ def portfolio_fit(returns, prices, strategy_ids, weight):
         blends[sid] = series_metrics(mix, rf, True, bench=returns["SPY"])
     return {"blend_weight": weight, "correlation": corr, "blends": blends,
             "spy": series_metrics(returns["SPY"], rf, True)}
+
+
+def monthly_returns(daily, picks):
+    """Compound daily returns into one return per holding month.
+
+    Args:
+        daily: daily returns of one strategy (or benchmark) over the scored window.
+        picks: the strategy's month-end picks (`ranking.run_strategy`); each holding month runs
+            from one pick date (exclusive) to the next (inclusive).
+
+    Returns:
+        A Series indexed by the pick date that opened each month.
+    """
+    starts = picks.index
+    opened = starts[np.searchsorted(starts, daily.index, side="left") - 1]   # last pick strictly before each day
+    return (1 + daily).groupby(opened).prod() - 1
+
+
+def attribution(returns, picks, strategy_ids, n_stress=10):
+    """Where each strategy's return came from, and how it behaved when SPY fell.
+
+    Answers two questions with computed data: what drove the outperformance (which assets were
+    held and what they earned), and whether the rotation limited drawdowns (its returns in SPY's
+    worst months, its own worst months, and what it held through its maximum drawdown).
+
+    Args:
+        returns: daily returns over the scored window (strategy columns, SPY, QQQ).
+        picks: id -> month-end picks DataFrame (column 0 = the held asset).
+        strategy_ids: the strategies to analyze.
+        n_stress: how many of SPY's worst months to report.
+
+    Returns:
+        {id: {"by_asset": {asset: {"months", "share_of_months", "compounded_return"}},
+              "spy_worst_months": {"months", "spy_avg_return", "strategy_avg_return", "strategy_positive",
+                                   "detail": [{"month", "spy", "strategy", "held"}]},
+              "worst_months": [{"month", "return", "held", "spy"}] (3 worst),
+              "max_drawdown": {"depth", "peak", "trough", "held"}}}.
+        Months are labelled by the month in which the holding period ends (e.g. "2022-06").
+    """
+    out = {}
+    for sid in strategy_ids:
+        p = picks[sid]
+        held = p[0]
+        strat = monthly_returns(returns[sid], p)
+        spy = monthly_returns(returns["SPY"], p).reindex(strat.index)
+        held = held.reindex(strat.index)
+        opens = list(strat.index)
+        closes = opens[1:] + [returns.index[-1]]
+        close_of = dict(zip(opens, closes))
+        month = lambda d: close_of[d].strftime("%Y-%m")   # label a holding month by the month it closes in
+        by_asset = {}
+        for asset, rets in strat.groupby(held):
+            by_asset[asset] = {"months": int(len(rets)), "share_of_months": float(len(rets) / len(strat)),
+                               "compounded_return": float((1 + rets).prod() - 1)}
+        worst_spy = spy.nsmallest(n_stress).index
+        stress = {"months": len(worst_spy), "spy_avg_return": float(spy[worst_spy].mean()),
+                  "strategy_avg_return": float(strat[worst_spy].mean()),
+                  "strategy_positive": int((strat[worst_spy] > 0).sum()),
+                  "detail": [{"month": month(d), "spy": float(spy[d]), "strategy": float(strat[d]), "held": held[d]}
+                             for d in worst_spy]}
+        worst = [{"month": month(d), "return": float(strat[d]), "held": held[d], "spy": float(spy[d])}
+                 for d in strat.nsmallest(3).index]
+        equity = (1 + returns[sid]).cumprod()
+        trough = (equity / equity.cummax() - 1).idxmin()
+        peak = equity.loc[:trough].idxmax()
+        # Holding months that overlap the fall: opened before the trough and closed after the peak
+        during = [held[o] for o, c in zip(opens, closes) if o < trough and c > peak]
+        out[sid] = {"by_asset": dict(sorted(by_asset.items(), key=lambda kv: -kv[1]["months"])),
+                    "spy_worst_months": stress, "worst_months": worst,
+                    "max_drawdown": {"depth": float(equity.loc[trough] / equity.loc[peak] - 1),
+                                     "peak": str(peak.date()), "trough": str(trough.date()),
+                                     "held": list(dict.fromkeys(during))}}
+    return out
 
 
 def report_series(final_ids):

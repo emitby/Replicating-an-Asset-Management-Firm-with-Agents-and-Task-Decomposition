@@ -27,8 +27,11 @@ from strategy.paths import PROJECT_DIR, confine  # noqa: E402
 
 FINAL_COLORS = ("#1f4e79", "#2e9e6b", "#7030a0", "#bf9000", "#17becf")
 BENCH_COLORS = {"SPY": "#c55a11", "QQQ": "#000000"}
-CHART_KINDS = ("growth_final", "drawdowns_final", "round1_heatmap", "rounds_bars", "correlation", "blend")
-REQUIRED_CHARTS = ("growth_final", "drawdowns_final", "round1_heatmap", "rounds_bars", "correlation")
+CHART_KINDS = ("growth_final", "drawdowns_final", "round1_heatmap", "rounds_bars", "correlation", "blend", "holdings")
+REQUIRED_CHARTS = ("growth_final", "drawdowns_final", "round1_heatmap", "rounds_bars", "correlation", "holdings")
+# One fixed color per asset the strategy can hold (the notebook's palette; CASH in grey).
+ASSET_COLORS = {"SPY": "#eb6834", "QQQ": "#2a78d6", "TLT": "#1baf7a", "IEF": "#eda100", "GLD": "#e87ba4",
+                "USO": "#8a5cd6", "CASH": "#9e9e9e"}
 # Charts drawn only by code for the pitchbook (not offered to the Presentation Agent).
 PITCH_CHARTS = ("pitch_performance",)
 
@@ -44,9 +47,10 @@ class ChartData:
     Attributes:
         returns: daily returns over the scored window (strategy ids, SPY, QQQ, rf).
         scores: risk/return table (rows: strategy ids, SPY, QQQ).
-        specs: id -> strategy dict (portfolio, sma, lookback_days, signal, label).
+        specs: id -> strategy dict (id, label, ma, lookback).
         pm: pm.json (top5, proposals, final).
-        analytics: analytics.json (portfolio_fit for the correlation and blend charts).
+        analytics: analytics.json (portfolio_fit for the correlation and blend charts; ``held``, the asset
+            held in each holding month, for the holdings chart).
         round1_ids: the round-1 grid ids, in table order.
     """
     returns: pd.DataFrame
@@ -62,11 +66,11 @@ class ChartData:
         return self.pm["final"]["final"]
 
     def short(self, sid):
-        """Compact legend label, e.g. ``Top 3 | 200d SMA | 180d``."""
+        """Compact legend label, e.g. ``MA 7m / LB 9m``."""
         if sid not in self.specs:
             return sid
         s = self.specs[sid]
-        return f"{s['portfolio'].replace('Long top 3, short negatives', 'Long/short')} | {s['signal']} | {s['lookback_days']}d"
+        return f"MA {s['ma']}m / LB {s['lookback']}m"
 
 
 def assert_cache_confined():
@@ -174,25 +178,32 @@ def render(kind, out_dir, data):
         ax.legend(fontsize=8.5, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.07), ncol=3)
 
     elif kind == "round1_heatmap":
-        specs = [data.specs[i] for i in data.round1_ids]
-        rows = list(dict.fromkeys((s["portfolio"], s["signal"]) for s in specs))
-        cols = sorted({s["lookback_days"] for s in specs})
+        # The MA term x lookback grid, as in the notebook: darker = higher total return. The top 5 are outlined,
+        # so a reader can see whether they sit in a broad strong region or are isolated peaks.
+        specs = {i: data.specs[i] for i in data.round1_ids}
+        rows = sorted({s["ma"] for s in specs.values()})
+        cols = sorted({s["lookback"] for s in specs.values()})
         grid = np.full((len(rows), len(cols)), np.nan)
-        for sid, s in zip(data.round1_ids, specs):
-            grid[rows.index((s["portfolio"], s["signal"])), cols.index(s["lookback_days"])] = data.scores.at[sid, "excess_vs_spy"]
-        lim = np.nanmax(np.abs(grid))
-        im = ax.imshow(grid, cmap="RdBu", vmin=-lim, vmax=lim, aspect="auto")
+        for sid, s in specs.items():
+            grid[rows.index(s["ma"]), cols.index(s["lookback"])] = data.scores.at[sid, "total_return"]
+        im = ax.imshow(grid, cmap="Greens", aspect="auto")
+        hi = np.nanmax(grid)
         for i in range(len(rows)):
             for j in range(len(cols)):
-                v = grid[i, j]
-                ax.text(j, i, f"{v * 100:+.0f}%", ha="center", va="center", fontsize=7.5,
-                        color="white" if abs(v) > lim * 0.6 else "#222222")
-        ax.set_xticks(range(len(cols)), [f"{c}d" for c in cols])
-        ax.set_yticks(range(len(rows)), [f"{p.replace('Long top 3, short negatives', 'Long/short')} | {sig}" for p, sig in rows],
-                      fontsize=8)
-        ax.set_xlabel("Trailing lookback (calendar days)", fontsize=9)
-        ax.set_title(f"Round 1: total return minus SPY's, all {len(specs)} strategies", loc="left",
-                     fontsize=13, fontweight="bold", color="#222222")
+                ax.text(j, i, f"{grid[i, j] * 100:.0f}", ha="center", va="center", fontsize=6.3,
+                        color="white" if grid[i, j] > hi * 0.65 else "#222222")
+        for p in data.pm["top5"]:
+            s = specs[p["id"]]
+            ax.add_patch(plt.Rectangle((cols.index(s["lookback"]) - 0.5, rows.index(s["ma"]) - 0.5), 1, 1,
+                                       fill=False, ec="#c55a11", lw=2.2))
+        ax.set_xticks(range(len(cols)), cols, fontsize=8)
+        ax.set_yticks(range(len(rows)), rows, fontsize=8)
+        ax.set_xlabel("Lookback (months)", fontsize=9)
+        ax.set_ylabel("SMA term (months)", fontsize=9)
+        spy, qqq = data.scores.at["SPY", "total_return"], data.scores.at["QQQ", "total_return"]
+        ax.set_title(f"Round 1: total return (%) of all {len(specs)} settings; top 5 outlined. "
+                     f"SPY {spy * 100:.0f}%, QQQ {qqq * 100:.0f}%", loc="left", fontsize=11.5, fontweight="bold",
+                     color="#222222")
         fig.colorbar(im, ax=ax, format=mtick.PercentFormatter(1.0, decimals=0), shrink=0.8)
 
     elif kind == "rounds_bars":
@@ -238,6 +249,29 @@ def render(kind, out_dir, data):
         ax.axhline(0, color="#888888", lw=0.8)
         _style(ax, f"{100 - w}% SPY + {w}% strategy vs SPY alone (rebalanced daily)")
         ax.legend(fontsize=8.5, frameon=False)
+
+    elif kind == "holdings":
+        # Why it worked: the top strategy's growth, colored by the asset held in each month, against SPY and QQQ.
+        top = data.final[0]
+        held = pd.Series(data.analytics["held"][top])
+        held.index = pd.to_datetime(held.index)
+        equity = (1 + r[top]).cumprod() * 10_000
+        opens = list(held.index)
+        for o, c, asset in zip(opens, opens[1:] + [r.index[-1]], held):
+            seg = equity.loc[o:c]
+            ax.plot(seg, color=ASSET_COLORS.get(asset, "#444444"), lw=2.4)
+        # Benchmarks in brown and black here: the asset palette already uses orange, blue and grey for SPY, QQQ and CASH.
+        for bench, shade in (("SPY", "#8c564b"), ("QQQ", "#000000")):
+            ax.plot((1 + r[bench]).cumprod() * 10_000, color=shade, lw=1.3, ls="--", label=f"{bench} buy & hold")
+        for asset in [a for a in ASSET_COLORS if a in set(held)]:
+            ax.plot([], [], color=ASSET_COLORS[asset], lw=3, label=f"holding {asset}")
+        ax.set_yscale("log")
+        ax.yaxis.set_major_locator(mtick.LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
+        ax.yaxis.set_major_formatter(mtick.StrMethodFormatter("${x:,.0f}"))
+        ax.yaxis.set_minor_formatter(mtick.NullFormatter())
+        _style(ax, f"What {data.short(top)} held: growth of $10,000 colored by holding", pct_y=False)
+        ax.legend(fontsize=8.5, frameon=False, loc="upper left", ncol=2)
+        ax.set_xlabel("Hypothetical backtest; no trading costs", fontsize=8.5, color="#595959")
 
     elif kind == "pitch_performance":
         # The top strategy, the SPY + strategy blend, and the two benchmarks (pitchbook page 3).

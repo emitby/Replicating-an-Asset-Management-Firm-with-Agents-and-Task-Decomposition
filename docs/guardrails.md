@@ -20,15 +20,15 @@ A denied runtime call reaches the agent as an error it can act on ("Denied by th
 
 | Guardrail | Enforced where | What it prevents |
 |---|---|---|
-| **Numeric faithfulness** (`guardrails.check_text`) | `save_research`, `select_top5`, `propose_strategies`, `finalize`, `write_meeting`, `save_analytics`, `add_slide`/`revise_slide`; again before the PDF; again in the evals | Invented or recomputed numbers. Every number must match a computed result (scores, facts shown to agents, analytics, replacement figures) or a configured parameter, at the rounding written. A PM proposal may cite its own parameters. |
+| **Numeric faithfulness** (`guardrails.check_text`) | `save_research`, `select_top5`, `propose_strategies`, `finalize`, `write_meeting`, `save_analytics`, `add_slide`/`revise_slide`; again before the PDF; again in the evals | Invented or recomputed numbers. Every number must match a computed result (scores of the strategies agents are shown, facts shown to agents, analytics, replacement figures) or a configured constant, at the rounding written. Strategy parameters (MA and lookback, 1–24 months) pass only as bare whole numbers, so "a 7-month SMA" passes but an invented "7%" does not. A PM proposal may cite its own parameters. |
 | **Compliance language** | Same places, plus team bios | "guaranteed", "will outperform", "can't lose", "no risk", urgency ("act now", "why … now"), ranking overclaims, and diversification overclaims ("eliminates risk", "protects investors from drawdowns"). A negated guarantee ("does not guarantee") is allowed. |
 | **Balanced marketing** | `presentation_agent.SECTION_RULES` | The diversification section must mention diversification, correlation or the blend, and carry a caveat (hindsight or years it lagged) on the same slides. This was added after a visual review found the section one-sided. |
 | **Decisions by construction** | `select_top5`, `finalize`, `validate_pm` | The PM can't pick the wrong top 5 or apply the replacement rule wrongly. |
 | **Comparable tests** | `validate_proposal`, `propose_strategies`, `ranking.score` | Duplicates, out-of-range parameters, and strategies that couldn't trade on every date of the common window. |
-| **Required content** | `build_deck` | Every section within its slide limits, required topics (risk must mention drawdowns, costs, hindsight and the short leg), required charts. |
+| **Required content** | `build_deck` | Every section within its slide limits, required topics (risk must mention drawdowns, costs, hindsight and single-asset concentration; round 1 must discuss the region versus isolated cells; drivers must name assets and worst months), required charts. |
 | **Two analysis-table pages** | `pdf.Deck.pages` (by construction) + `pdf_structure` eval | More than two pages of analysis tables. |
 | **Fictional personas** | `team.validate_team`, `persona_mentions` | Real firms, famous names, fake certifications, inconsistent careers, persona names on slides. |
-| **Ticker allowlist** | `data.validate_tickers` and the tool schema | Fetching anything outside the seven ETFs and ^IRX. |
+| **Ticker allowlist** | `data.validate_tickers` and the tool schema | Fetching anything outside the six ETFs and ^IRX. |
 | **Disclosures owned by code** | `pdf.py` | Missing footers, hypothetical/in-sample/no-cost disclosures, the simulated-meeting and AI-content notices. |
 
 ## Defense in depth

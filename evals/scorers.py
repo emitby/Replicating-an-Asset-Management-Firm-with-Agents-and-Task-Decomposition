@@ -14,13 +14,13 @@ from pathlib import Path
 import pandas as pd
 
 from evals.crosscheck_ranking import crosscheck
-from strategy.config import UNIVERSE, RankingConfig
+from strategy.config import ETFS, UNIVERSE, RankingConfig
 from strategy.guardrails import NumberIndex, banned_phrases, persona_mentions, unsupported_numbers
 from strategy.hooks import default_hooks
 from strategy.paths import confine, read_json
 from strategy.pdf import SECTIONS, TABLE_PAGE_PREFIX, TITLE
-from strategy.ranking import (RankingError, StrategySpec, apply_replacement, daily_rf, grid, run_strategy, score,
-                              top_n, validate_proposal)
+from strategy.ranking import (RankingError, StrategySpec, apply_replacement, citable_ids, daily_rf, grid, run_strategy, score,
+                              stream_key, top_n, validate_proposal)
 from strategy.team import FICTIONAL_LABEL, validate_team
 
 CURRENT_YEAR = pd.Timestamp.today().year
@@ -81,10 +81,18 @@ class Run:
         """The same citable-number index the pipeline used (`RunContext.number_index`), rebuilt from artifacts."""
         research, pm = self.json("research.json") or {}, self.json("pm.json") or {}
         dr = self.json("data_report.json") or {}
-        params = {v for p in pm.get("proposals", []) for v in (p["sma"], p["lookback_days"])}
-        return NumberIndex(research.get("scores", {}), research.get("facts", {}), self.json("analytics.json") or {},
+        cfg = RankingConfig()
+        scores, returns = self.scores() if research else None, self.csv("strategy_returns.csv")
+        shown_scores = {}
+        if scores is not None and returns is not None:
+            # Same rule as the pipeline: only strategies agents were shown are citable (ranking.citable_ids)
+            r1 = [i for i in research["rounds"].get("1", {}).get("ids", []) if i in scores.index]
+            keys = {c: stream_key(returns[c]) for c in r1}
+            shown = citable_ids(scores, r1, keys, pm, research.get("facts", {}))
+            shown_scores = scores.loc[[i for i in scores.index if i in shown]].to_dict()
+        return NumberIndex(shown_scores, research.get("facts", {}), self.json("analytics.json") or {},
                            (pm.get("final") or {}).get("replacements", []), {"rows": dr.get("cleaned_rows")},
-                           constants=RankingConfig().constants() | params)
+                           constants=cfg.constants(), params=cfg.params())
 
 
 def _missing(name, threshold, what):
@@ -134,11 +142,11 @@ def data_integrity(run, threshold=1.0):
     prices = run.csv("prices.csv")
     if prices is None:
         return _missing("data_integrity", threshold, "prices.csv")
-    cols = [*UNIVERSE, "^IRX"]
+    cols = [*ETFS, "^IRX"]   # CASH is synthetic: added by the engine, never in the dataset
     checks = {
         "all_tickers": set(cols) <= set(prices.columns),
-        "no_missing_etf_prices": prices.reindex(columns=list(UNIVERSE)).notna().all().all(),
-        "positive_prices": (prices.reindex(columns=list(UNIVERSE)) > 0).all().all(),
+        "no_missing_etf_prices": prices.reindex(columns=list(ETFS)).notna().all().all(),
+        "positive_prices": (prices.reindex(columns=list(ETFS)) > 0).all().all(),
         "ten_years": (prices.index.max() - prices.index.min()).days >= 10 * 365,
         "recent": (pd.Timestamp.today() - prices.index.max()).days <= 10,
         "sorted_unique_dates": prices.index.is_monotonic_increasing and prices.index.is_unique,
@@ -156,8 +164,7 @@ def research_coverage(run, threshold=1.0):
     grid_ids = [s.id for s in grid(RankingConfig())]
     rounds = research["rounds"]
     calls = [e for e in run.trace() if e.get("type") == "tool" and e.get("ok")]
-    ran = {StrategySpec(e["input"]["portfolio"], e["input"]["sma"], e["input"]["lookback_days"]).id
-           for e in calls if e["tool"] == "run_strategy"}
+    ran = {StrategySpec(e["input"]["ma"], e["input"]["lookback"]).id for e in calls if e["tool"] == "run_strategy"}
     proposals = {p["id"] for p in pm.get("proposals", [])}
     checks = {
         "round1_is_full_grid": rounds.get("1", {}).get("ids") == grid_ids,
@@ -173,9 +180,9 @@ def research_reproducible(run, threshold=1.0, tol=1e-10):
     prices, returns, research = run.csv("prices.csv"), run.csv("strategy_returns.csv"), run.json("research.json")
     if prices is None or returns is None or not research:
         return _missing("research_reproducible", threshold, "prices, returns or research")
-    px = prices[list(UNIVERSE)]
+    px = prices[list(ETFS)]
     ids = [c for c in returns.columns if c not in ("SPY", "QQQ", "rf")]
-    rerun = {sid: run_strategy(px, StrategySpec.from_id(sid))[0] for sid in ids}
+    rerun = {sid: run_strategy(px, StrategySpec.from_id(sid), UNIVERSE)[0] for sid in ids}
     worst = max(float((rerun[sid].reindex(returns.index) - returns[sid]).abs().max()) for sid in ids)
     rescored = score(rerun, prices, pd.Timestamp(research["window_start"]), daily_rf(prices))
     saved = pd.DataFrame(research["scores"]).T
@@ -189,8 +196,13 @@ def notebook_crosscheck(run, threshold=1.0):
     prices, returns = run.csv("prices.csv"), run.csv("strategy_returns.csv")
     if prices is None or returns is None:
         return _missing("notebook_crosscheck", threshold, "prices.csv or strategy_returns.csv")
-    result = crosscheck(prices, returns, UNIVERSE)
-    checks = {"all_strategies_match_notebook": not result["mismatched"], "checked_all": result["checked"] >= 89}
+    research = run.json("research.json") or {}
+    grid_ids = research.get("rounds", {}).get("1", {}).get("ids")
+    result = crosscheck(prices, returns, UNIVERSE, grid_ids)
+    cfg = RankingConfig()
+    checks = {"all_strategies_match_notebook": not result["mismatched"],
+              "checked_all": result["checked"] >= cfg.grid_size + cfg.n_proposals,
+              "same_months_as_notebook": result["same_months"]}
     return _score("notebook_crosscheck", checks, threshold, **result)
 
 
@@ -208,17 +220,19 @@ def pm_protocol(run, threshold=1.0):
     seen = set(r1)
     for p in props:
         try:
-            validate_proposal(StrategySpec(p["portfolio"], p["sma"], p["lookback_days"]), cfg, seen)
+            validate_proposal(StrategySpec(p["ma"], p["lookback"]), cfg, seen)
         except RankingError:
             valid = False
         seen.add(p["id"])
-    expected = apply_replacement(sc, top, [p["id"] for p in props])
+    returns = run.csv("strategy_returns.csv")
+    keys = {c: stream_key(returns[c]) for c in returns.columns if c not in ("SPY", "QQQ", "rf")}
+    expected = apply_replacement(sc, top, [p["id"] for p in props], keys)
     removed = {r["removed"] for r in expected["replacements"]}
     decided = {d["id"] for d in pm["final"]["decisions"]}
     texts_ok = all(item.get(k, "").strip() for item in pm["top5"] + props + pm["final"]["decisions"]
                    for k in ("pro", "con"))
     checks = {
-        "top5_is_total_return_top5": top == top_n(sc, cfg.top_n, r1),
+        "top5_is_total_return_top5": top == top_n(sc, cfg.top_n, r1, keys),
         "five_proposals": len(props) == cfg.n_proposals,
         "proposals_new_and_valid": valid and len({p["id"] for p in props}) == len(props),
         "final_follows_replacement_rule": pm["final"]["final"] == expected["final"],

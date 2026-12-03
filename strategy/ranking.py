@@ -1,40 +1,46 @@
-"""Month-end ETF ranking on the close or a simple moving average (SMA).
+"""Monthly top-ETF rotation on a moving-average trend (the notebook's "Winning Strategy").
 
-Ported from `download_prices.ipynb` ("Rank on the moving average instead of the
-close" and "Long the top 3, short the losers"), with the same semantics:
+Ported from `download_prices_momentum.ipynb` (cells 7, 10, 12 and 15), with the same semantics:
 
-- **Signal.** The adjusted close, or its N-trading-day SMA. The SMA only drives
-  the ranking; returns are always earned on the actual close.
-- **Ranking.** At each month end (the last trading day of each calendar month,
-  excluding the current, unfinished month), each ETF's score is the signal's %
-  change over a trailing lookback of D calendar days: the signal today divided
-  by its value on the last trading day on or before (month end - D days), minus 1.
-- **Holding.** The leaders are bought at the month-end close and held to the next
-  month end. Weights are set at the month end and then drift with prices (a
-  buy-and-hold within each month), so the daily return is the change in the
-  weighted value of the basket.
-- **Portfolios.** Top 1 (100% in the leader), Top 3 mix (50/30/20 by rank), and
-  Long top 3, short negatives (the Top 3 mix plus an equal-weight short leg of
-  100% across every other ETF whose score is negative; with none, the month is
-  long only). Short P&L is measured on the month-end entry price; borrow costs
-  and interest on short proceeds are ignored.
-- **Common scoring window.** Strategies with longer SMAs and lookbacks need more
-  history before their first pick. Every strategy is scored over the same dates:
-  from the day after the latest first pick in round 1 to the last session. A
-  round-2 strategy that could not trade on all those dates is rejected.
+- **Monthly prices.** Daily adjusted closes are sampled at each month end (the last
+  trading day of each calendar month). A month that is not over yet is excluded.
+- **Signal.** For each asset, the simple moving average (SMA) of its last MA_TERM
+  month-end closes, the current one included.
+- **Ranking.** Each asset's score is its SMA now divided by its SMA LOOKBACK months
+  earlier, minus 1. The single highest score is the pick; on an exact tie the first
+  asset in the universe order wins (pandas ``idxmax``, as in the notebook).
+- **CASH.** A constant price of 1, so its SMA never moves and its score is always 0%.
+  The strategy therefore holds cash exactly when every ETF's SMA has fallen over the
+  lookback. Cash earns 0% (interest is ignored, as in the notebook).
+- **Holding.** The pick is bought at the month-end close and held to the next month-end
+  close. The engine emits that holding as *daily* returns, so the rest of the pipeline
+  (daily risk metrics, drawdowns, correlations) works unchanged; compounded over the
+  month they equal the notebook's month-end-to-month-end return exactly. The pick made
+  at the latest month end has no completed month yet, so it is reported as the current
+  signal but earns nothing in the backtest (the notebook's blank last forward return).
+- **Common scoring window.** Longer settings need more months before their first pick
+  (the (15, 15) cell needs 29). Every strategy is scored over the same dates: from the
+  day after the latest first pick in round 1 to the last completed month end. A round-2
+  strategy that could not trade on all those dates is rejected.
+
+Two different settings can make the same pick every month (for example MA 7 / LB 9 and
+MA 9 / LB 7). Their return streams are then identical, so `stream_key` identifies them
+and the top-N selection keeps one of each ("twins").
 
 There are no trading costs (as in the notebook); the PDF discloses this.
 """
 
+import hashlib
+import re
 from dataclasses import dataclass
 
 import pandas as pd
 
-from strategy.config import LONG_SHORT, PORTFOLIOS, TRADING_DAYS, RankingConfig
+from strategy.config import CASH, TRADING_DAYS, RankingConfig
 
-PORTFOLIO_CODES = {"Top 1": "T1", "Top 3 mix": "T3", "Long top 3, short negatives": "LS"}
 # Columns of the scores table (`score`), in display order.
 SCORE_COLS = ["total_return", "excess_vs_spy", "cagr", "max_drawdown", "volatility", "sharpe", "corr_spy"]
+_ID_RE = re.compile(r"^MA(\d+)-LB(\d+)$")
 
 
 class RankingError(ValueError):
@@ -43,52 +49,40 @@ class RankingError(ValueError):
 
 @dataclass(frozen=True)
 class StrategySpec:
-    """One strategy: a portfolio rule, a ranking signal and a lookback.
+    """One strategy: an SMA term and a lookback, both in months.
 
     Attributes:
-        portfolio: a key of `config.PORTFOLIOS`.
-        sma: SMA window in trading days, or 0 for the raw close.
-        lookback_days: calendar days over which the signal's % change is ranked.
+        ma: SMA term in months (1 = the month-end close itself).
+        lookback: months over which the SMA's % change is ranked.
     """
-    portfolio: str
-    sma: int
-    lookback_days: int
+    ma: int
+    lookback: int
 
     @property
     def id(self):
-        """Short stable identifier, e.g. ``T3-SMA200-180d`` or ``T1-CLOSE-30d``."""
-        signal = "CLOSE" if self.sma == 0 else f"SMA{self.sma}"
-        return f"{PORTFOLIO_CODES[self.portfolio]}-{signal}-{self.lookback_days}d"
-
-    @property
-    def signal_name(self):
-        """Human-readable signal: ``Close`` or ``200d SMA``."""
-        return "Close" if self.sma == 0 else f"{self.sma}d SMA"
+        """Short stable identifier, e.g. ``MA7-LB9``."""
+        return f"MA{self.ma}-LB{self.lookback}"
 
     @property
     def label(self):
-        """Human-readable name used in tables, e.g. ``Top 3 mix | 200d SMA | 180d``."""
-        return f"{self.portfolio} | {self.signal_name} | {self.lookback_days}d"
+        """Human-readable name used in tables, e.g. ``7m SMA | 9m lookback``."""
+        return f"{self.ma}m SMA | {self.lookback}m lookback"
 
     def to_dict(self):
         """JSON form, including the derived id and label."""
-        return {"id": self.id, "label": self.label, "portfolio": self.portfolio, "sma": self.sma,
-                "signal": self.signal_name, "lookback_days": self.lookback_days}
+        return {"id": self.id, "label": self.label, "ma": self.ma, "lookback": self.lookback}
 
     @classmethod
     def from_id(cls, sid):
         """Parse an id produced by `id`.
 
         Raises:
-            RankingError: if the id is malformed or names an unknown portfolio.
+            RankingError: if the id is malformed.
         """
-        try:
-            code, signal, days = sid.split("-")
-            portfolio = {v: k for k, v in PORTFOLIO_CODES.items()}[code]
-            sma = 0 if signal == "CLOSE" else int(signal.removeprefix("SMA"))
-            return cls(portfolio, sma, int(days.removesuffix("d")))
-        except (ValueError, KeyError):
-            raise RankingError(f"Malformed strategy id {sid!r}.") from None
+        m = _ID_RE.match(str(sid))
+        if not m:
+            raise RankingError(f"Malformed strategy id {sid!r}; expected e.g. 'MA7-LB9'.")
+        return cls(int(m.group(1)), int(m.group(2)))
 
 
 def rule_text(cfg: RankingConfig):
@@ -97,16 +91,16 @@ def rule_text(cfg: RankingConfig):
     Used by every agent prompt and by the PDF's methodology disclosure, so a rule change
     can't leave a stale description anywhere.
     """
-    return (f"At each month end, each of the {len(cfg.universe)} ETFs ({', '.join(cfg.universe)}) is scored by the "
-            "% change of its signal (the close, or its N-day simple moving average) over a trailing lookback of "
-            "D calendar days. Top 1 holds 100% of the top-ranked ETF; Top 3 mix holds 50%/30%/20% in the top "
-            "three; Long top 3, short negatives adds an equal-weight short (100% in total) of every other ETF "
-            "with a negative score. Holdings are bought at the month-end close and drift until the next month "
-            "end. No trading costs are modeled.")
+    etfs = ", ".join(cfg.etfs)
+    return (f"At each month end, each of {len(cfg.etfs)} ETFs ({etfs}) and CASH is scored by the % change of its "
+            "MA_TERM-month simple moving average of month-end closes over the last LOOKBACK months. The strategy "
+            "holds 100% in the single top-scored asset until the next month end. CASH has a constant price, so its "
+            "score is always 0%: the strategy holds cash (earning 0%) only when every ETF's moving average has "
+            "fallen. No trading costs are modeled.")
 
 
 def grid(cfg: RankingConfig):
-    """All round-1 strategies, in table order (portfolio, then signal, then lookback).
+    """All round-1 strategies, in table order (MA term, then lookback).
 
     Args:
         cfg: the ranking configuration.
@@ -114,14 +108,20 @@ def grid(cfg: RankingConfig):
     Returns:
         A list of `StrategySpec`, `cfg.grid_size` long.
     """
-    return [StrategySpec(p, s, d) for p in cfg.portfolios for s in cfg.signals for d in cfg.lookbacks]
+    return [StrategySpec(m, lb) for m in cfg.ma_terms for lb in cfg.lookbacks]
+
+
+def id_order(sid):
+    """Sort key for ids: numeric (MA, lookback) for strategy ids, so MA2 sorts before MA10."""
+    m = _ID_RE.match(str(sid))
+    return (0, int(m.group(1)), int(m.group(2)), "") if m else (1, 0, 0, str(sid))
 
 
 def month_ends(px):
-    """Last trading day of each calendar month, excluding the current (unfinished) month.
+    """Last trading day of each completed calendar month.
 
-    The notebook's rule: a month end equal to the final row of the data is the
-    current month, which isn't over yet, so it is not a rebalance date.
+    The final month in the data counts only if its last row is the month's last business
+    day; otherwise that month isn't over yet (the notebook's "no partial closes" rule).
 
     Args:
         px: daily prices indexed by date.
@@ -130,113 +130,71 @@ def month_ends(px):
         A DatetimeIndex of month-end trading days.
     """
     ends = px.groupby(px.index.to_period("M")).tail(1).index
-    return ends[ends < px.index[-1]]
+    last = ends[-1]
+    if last < last + pd.offsets.BMonthEnd(0):   # the final month stops before its last business day
+        ends = ends[:-1]
+    return ends
 
 
-def signal_frame(px, sma):
-    """The ranking signal: the close itself (sma == 0) or its rolling SMA over `sma` trading days."""
-    return px if sma == 0 else px.rolling(sma).mean()
-
-
-def trailing_change(signal, days, ends):
-    """% change of `signal` over the trailing `days` calendar days, at each month end.
-
-    The past value is the signal on the last trading day on or before (date - days),
-    found with a forward-filled reindex, exactly as in the notebook.
+def monthly_prices(px, universe):
+    """Month-end closes of the universe, with CASH as a constant price of 1.
 
     Args:
-        signal: daily signal values, one column per ETF.
-        days: calendar-day lookback.
-        ends: month-end dates to evaluate.
+        px: daily adjusted closes containing every ETF of `universe`.
+        universe: ranked assets in tie-break order (may include ``CASH``).
 
     Returns:
-        A DataFrame indexed by the month ends that have a complete score for every ETF.
+        A DataFrame indexed by month end, columns in `universe` order.
     """
-    past = signal.reindex(signal.index - pd.Timedelta(days=days), method="ffill").set_axis(signal.index)
-    return (signal / past - 1).loc[ends].dropna()
+    monthly = px.loc[month_ends(px), [t for t in universe if t != CASH]].copy()
+    monthly[CASH] = 1.0
+    return monthly[list(universe)]
 
 
-def _period_ends(starts, px):
-    """Each holding period runs from one rebalance to the next; the last runs to the final session."""
-    return list(starts[1:]) + [px.index[-1]]
-
-
-def run_long(px, scores, weights):
-    """Hold the top-ranked ETFs from each month end to the next, weighted by rank.
+def leaders(monthly, spec):
+    """The top-scored asset at each month end that has a full SMA and lookback history.
 
     Args:
-        px: daily prices of the universe.
-        scores: month-end scores from `trailing_change`.
-        weights: long weights by rank (top 1 first); they sum to 1.
+        monthly: output of `monthly_prices`.
+        spec: the strategy.
 
     Returns:
-        (daily returns, picks): picks has one row per month end and one column per rank (0 = leader).
+        A Series of tickers indexed by month end (the notebook's TOP_ETF column).
     """
-    picks = pd.DataFrame([row.nlargest(len(weights)).index for _, row in scores.iterrows()], index=scores.index)
-    rets = []
-    for start, end, held in zip(picks.index, _period_ends(picks.index, px), picks.itertuples(index=False)):
-        path = px.loc[start:end, list(held)]
-        value = (path / path.iloc[0]).mul(list(weights)).sum(axis=1)  # bought at the month-end close, then drifts
-        rets.append(value.pct_change().iloc[1:])
-    return pd.concat(rets), picks
+    sma = monthly.rolling(spec.ma).mean()
+    scores = (sma / sma.shift(spec.lookback) - 1).dropna()
+    return scores.idxmax(axis=1)
 
 
-def run_long_short(px, scores, long_weights):
-    """Long the top-ranked ETFs by rank weight; short every other negative-scoring ETF equally.
-
-    Both legs are sized off month-end capital (100% long, 100% short when any ETF
-    qualifies) and drift with prices until the next month end. The short leg gains
-    when those prices fall. A long holding is never also shorted.
-
-    Args:
-        px: daily prices of the universe.
-        scores: month-end scores from `trailing_change`.
-        long_weights: long weights by rank.
-
-    Returns:
-        (daily returns, picks): picks holds the long leg by rank plus a ``shorts`` column (list of tickers).
-    """
-    rows, rets = [], []
-    for (start, row), end in zip(scores.iterrows(), _period_ends(scores.index, px)):
-        longs = row.nlargest(len(long_weights)).index
-        short = row.index[(row < 0) & ~row.index.isin(longs)]
-        moved = px.loc[start:end] / px.loc[start] - 1  # each ETF's cumulative return since the month-end close
-        value = 1 + moved[longs].mul(list(long_weights)).sum(axis=1)
-        if len(short):
-            value -= moved[short].mean(axis=1)  # equal weights summing to 100%
-        rets.append(value.pct_change().iloc[1:])
-        rows.append([*longs, list(short)])
-    picks = pd.DataFrame(rows, index=scores.index, columns=[*range(len(long_weights)), "shorts"])
-    return pd.concat(rets), picks
-
-
-def run_strategy(px, spec, ends=None):
+def run_strategy(px, spec, universe=None):
     """Run one strategy over the full price history.
 
     Args:
-        px: daily adjusted closes of the universe (no missing values).
+        px: daily adjusted closes containing every ETF of the universe (no missing values).
         spec: the strategy to run.
-        ends: month-end rebalance dates (default: `month_ends(px)`).
+        universe: ranked assets in tie-break order (default: `RankingConfig().universe`).
 
     Returns:
-        (daily returns, picks) as from `run_long` or `run_long_short`.
+        (daily returns, picks): picks is a DataFrame with one row per month end that has a
+        pick and column 0 = the pick (the last row is the current signal, not yet held).
 
     Raises:
-        RankingError: unknown portfolio, a non-positive lookback, a negative SMA, or not enough
-            history for even one pick.
+        RankingError: a non-positive MA term or lookback, or not enough history for one held month.
     """
-    if spec.portfolio not in PORTFOLIOS:
-        raise RankingError(f"Unknown portfolio {spec.portfolio!r}. Choose from {list(PORTFOLIOS)}.")
-    if spec.lookback_days <= 0 or spec.sma < 0:
-        raise RankingError("Lookback must be positive and the SMA window non-negative.")
-    ends = month_ends(px) if ends is None else ends
-    scores = trailing_change(signal_frame(px, spec.sma), spec.lookback_days, ends)
-    if len(scores) < 2:
-        raise RankingError(f"{spec.id}: not enough history for the SMA window and lookback.")
-    weights = PORTFOLIOS[spec.portfolio]
-    if spec.portfolio == LONG_SHORT:
-        return run_long_short(px, scores, weights)
-    return run_long(px, scores, weights)
+    universe = RankingConfig().universe if universe is None else tuple(universe)
+    if spec.ma < 1 or spec.lookback < 1:
+        raise RankingError("The MA term and the lookback must be at least 1 month.")
+    lead = leaders(monthly_prices(px, universe), spec)
+    if len(lead) < 2:
+        raise RankingError(f"{spec.id}: not enough history for the MA term and lookback.")
+    rets = []
+    for start, end, held in zip(lead.index[:-1], lead.index[1:], lead.iloc[:-1]):
+        days = px.loc[start:end].index[1:]
+        if held == CASH:
+            rets.append(pd.Series(0.0, index=days))
+        else:
+            rets.append(px.loc[start:end, held].pct_change().iloc[1:])
+    return pd.concat(rets), lead.to_frame(0)
 
 
 def common_start(returns):
@@ -244,11 +202,23 @@ def common_start(returns):
     return max(r.index[0] for r in returns.values())
 
 
+def stream_key(rets):
+    """A fingerprint of a return stream: equal keys mean the two strategies made the same picks.
+
+    Args:
+        rets: daily returns over the scored window.
+
+    Returns:
+        A short hex digest of the returns rounded to 12 decimals (float noise is ignored).
+    """
+    return hashlib.sha256(rets.round(12).to_numpy().tobytes()).hexdigest()[:16]
+
+
 def score(returns, prices, start, rf):
     """Risk and return of each strategy and benchmark over the common window.
 
     Args:
-        returns: dict id -> daily returns.
+        returns: dict id -> daily returns. All strategies end at the same last month end.
         prices: daily prices (benchmarks SPY and QQQ are taken from here).
         start: first scored date (from `common_start` of round 1).
         rf: daily risk-free rate (``^IRX / 100 / 252``), aligned to the price index.
@@ -285,33 +255,90 @@ def daily_rf(prices):
     return prices["^IRX"] / 100 / TRADING_DAYS
 
 
-def top_n(scores, n, ids=None):
-    """The n best strategies by total return (ties broken by id, for determinism).
+def _ranked_ids(scores, ids=None):
+    """Strategy ids best total return first; ties broken by (MA, lookback) for determinism."""
+    rows = scores.drop(index=["SPY", "QQQ"], errors="ignore")
+    if ids is not None:
+        rows = rows.loc[list(ids)]
+    return sorted(rows.index, key=lambda i: (-rows.at[i, "total_return"], id_order(i)))
+
+
+def top_n(scores, n, ids=None, keys=None):
+    """The n best *distinct* strategies by total return.
 
     Args:
         scores: output of `score`; benchmark rows are ignored.
         n: how many to keep.
         ids: restrict to these strategy ids (default: every non-benchmark row).
+        keys: optional id -> `stream_key`. A strategy whose key matches an already-kept one makes the
+            same picks (a twin), so it is skipped (user decision: the top 5 are distinct strategies).
 
     Returns:
         A list of ids, best first.
     """
-    rows = scores.drop(index=["SPY", "QQQ"], errors="ignore")
-    if ids is not None:
-        rows = rows.loc[list(ids)]
-    ranked = rows.reset_index(names="id").sort_values(["total_return", "id"], ascending=[False, True])
-    return list(ranked["id"][:n])
+    return top_n_with_twins(scores, n, ids, keys)[0]
 
 
-def apply_replacement(scores, top_ids, new_ids):
+def top_n_with_twins(scores, n, ids=None, keys=None):
+    """Like `top_n`, also returning the twins skipped for each kept strategy.
+
+    Returns:
+        (ids, twins): ids best first; twins maps each kept id to the ids with the same stream
+        that ranked among the candidates (only those met before the n-th pick).
+    """
+    kept, twins, seen = [], {}, {}
+    for sid in _ranked_ids(scores, ids):
+        key = keys.get(sid) if keys else None
+        if key is not None and key in seen:
+            twins[seen[key]].append(sid)
+            continue
+        if len(kept) == n:
+            break
+        kept.append(sid)
+        twins[sid] = []
+        if key is not None:
+            seen[key] = sid
+    return kept, twins
+
+
+def citable_ids(scores, round1_ids, keys, pm, facts, n_top=20, n_bottom=5):
+    """The strategies whose metrics agents are shown, and so may cite.
+
+    Agents never see the full 225-row grid: they see the best `n_top` and worst `n_bottom` distinct
+    round-1 strategies, the top 5, the proposals, the final line-up, and any strategy they asked
+    about with ``strategy_detail`` (recorded in ``facts["leader_share"]``). Restricting the numeric
+    guardrail to these keeps it tight: indexing every grid cell's figures made about a quarter of
+    invented one-decimal percentages match some real value by coincidence (measured 24.8% vs 6.8%).
+
+    Args:
+        scores: output of `score`.
+        round1_ids: the round-1 grid ids present in `scores`.
+        keys: id -> `stream_key`, so twins count once in the top/bottom lists.
+        pm: the Portfolio Manager's decisions so far (top5, proposals, final).
+        facts: computed facts shown to agents (``leader_share`` keys are strategies shown in detail).
+        n_top, n_bottom: how many distinct round-1 strategies agents are shown from each end.
+
+    Returns:
+        A set of ids, including SPY and QQQ.
+    """
+    distinct = top_n(scores, len(round1_ids), round1_ids, keys) if round1_ids else []
+    ids = set(distinct[:n_top]) | set(distinct[-n_bottom:]) | {"SPY", "QQQ"}
+    ids |= {p["id"] for p in pm.get("top5", [])} | {p["id"] for p in pm.get("proposals", [])}
+    ids |= set((pm.get("final") or {}).get("final", []))
+    ids |= set(facts.get("leader_share", {}))
+    return ids
+
+
+def apply_replacement(scores, top_ids, new_ids, keys=None):
     """Round-2 rule (user decision): a new strategy that beats the weakest of the current top
     strategies on total return replaces it. Repeated until no new strategy beats the weakest,
-    so the result is the best len(top_ids) of the union.
+    so the result is the best len(top_ids) distinct strategies of the union.
 
     Args:
         scores: output of `score` covering every id in both lists.
         top_ids: the round-1 top strategies.
         new_ids: the round-2 strategies.
+        keys: optional id -> `stream_key`; a new strategy that is a twin of a current member is skipped.
 
     Returns:
         dict with ``final`` (ids, best first) and ``replacements`` (a list of
@@ -319,14 +346,17 @@ def apply_replacement(scores, top_ids, new_ids):
     """
     current = list(top_ids)
     replacements = []
-    for new in sorted(new_ids, key=lambda i: (-scores.at[i, "total_return"], i)):
-        weakest = min(current, key=lambda i: (scores.at[i, "total_return"], i))
+    order = lambda i: (scores.at[i, "total_return"], [-x for x in id_order(i)[1:3]])
+    for new in sorted(new_ids, key=lambda i: (-scores.at[i, "total_return"], id_order(i))):
+        if keys and keys.get(new) in {keys.get(c) for c in current}:
+            continue
+        weakest = min(current, key=order)
         if scores.at[new, "total_return"] > scores.at[weakest, "total_return"]:
             current[current.index(weakest)] = new
             replacements.append({"added": new, "removed": weakest,
                                  "added_total_return": float(scores.at[new, "total_return"]),
                                  "removed_total_return": float(scores.at[weakest, "total_return"])})
-    final = sorted(current, key=lambda i: (-scores.at[i, "total_return"], i))
+    final = sorted(current, key=lambda i: (-scores.at[i, "total_return"], id_order(i)))
     return {"final": final, "replacements": replacements}
 
 
@@ -335,19 +365,19 @@ def validate_proposal(spec, cfg, existing_ids):
 
     Args:
         spec: the proposed strategy.
-        cfg: ranking configuration (bounds on SMA and lookback).
+        cfg: ranking configuration (bounds on the MA term and lookback).
         existing_ids: ids already run (round 1 and earlier proposals).
 
     Raises:
-        RankingError: unknown portfolio, SMA or lookback out of bounds, or a duplicate.
+        RankingError: MA term or lookback out of bounds, or a duplicate.
     """
-    if spec.portfolio not in cfg.portfolios:
-        raise RankingError(f"Portfolio must be one of {list(cfg.portfolios)}.")
-    lo, hi = cfg.sma_range
-    if spec.sma != 0 and not lo <= spec.sma <= hi:
-        raise RankingError(f"SMA window must be 0 (the close) or {lo}-{hi} trading days.")
+    lo, hi = cfg.ma_range
+    if not lo <= spec.ma <= hi:
+        raise RankingError(f"The MA term must be {lo}-{hi} months.")
     lo, hi = cfg.lookback_range
-    if not lo <= spec.lookback_days <= hi:
-        raise RankingError(f"Lookback must be {lo}-{hi} calendar days.")
+    if not lo <= spec.lookback <= hi:
+        raise RankingError(f"The lookback must be {lo}-{hi} months.")
     if spec.id in existing_ids:
-        raise RankingError(f"{spec.id} was already run; propose a new parameter set.")
+        raise RankingError(f"{spec.id} was already run; propose a new parameter set (round 1 covered MA "
+                           f"{min(cfg.ma_terms)}-{max(cfg.ma_terms)} x lookback "
+                           f"{min(cfg.lookbacks)}-{max(cfg.lookbacks)}).")

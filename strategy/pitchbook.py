@@ -81,14 +81,14 @@ PITCH_DISCLOSURES = [
     "<b>All of it is agentic.</b> Every step, from downloading prices and backtesting to choosing the strategy and "
     "writing the commentary, was performed by AI agents. No human investment professional reviewed or approved it.",
     "<b>Zero risk management is applied.</b> The strategy has no position limits, no stop-losses, no volatility "
-    "targeting, no liquidity or capacity analysis, no trading costs, taxes or fees, and no human oversight. A Top 1 "
-    "strategy holds 100% of capital in a single ETF.",
+    "targeting, no liquidity or capacity analysis, no trading costs, taxes or fees, and no human oversight. The "
+    "strategy holds 100% of capital in a single ETF (or in cash) at a time.",
     "<b>Past results are no guarantee of future performance.</b> All results are hypothetical, backtested and "
     "in-sample: the strategy was selected because it did best among {tested} combinations tested on the same "
     "historical period ({window}), so its results benefit from hindsight and overstate what could have been "
     "expected in advance.",
     "<b>Investing involves risk, including loss of principal.</b> The ETFs involved include equities, long-dated "
-    "Treasuries, gold, crude oil futures (USO) and high-yield credit (JNK), each of which can fall sharply. Data from "
+    "Treasuries, gold and crude oil futures (USO), each of which can fall sharply. Data from "
     "Yahoo Finance via yfinance, not independently verified.",
 ]
 
@@ -142,7 +142,7 @@ class Pitchbook(Deck):
             "A": [*s("executive_summary"), *s("strategy"), *s("round1"), ("table_grid", {}), *s("pm_selection"),
                   ("decision_log", {"part": "selection"}), ("decision_log", {"part": "proposals"}), *s("round2"),
                   ("decision_log", {"part": "final"}), ("table_rounds", {})],
-            "B": [*s("risk"), *s("diversification")],
+            "B": [*s("drivers"), *self._why_it_won_page(), *s("risk"), *s("diversification")],
             # Page 1 now explains how the agents produced the document, so the "about" page isn't repeated here.
             "C": [("meeting", {}), ("harness", {}), ("guardrails", {})],
             "D": [("team", {"members": team[:3], "heading": "Meet the Digital Investment Team (AI-generated, fictional)"}),
@@ -244,19 +244,19 @@ class Pitchbook(Deck):
         led = self.art.research.get("facts", {}).get("leader_share", {}).get(sid, {})
         led_text = (", ".join(f"{t} {v * 100:.0f}%" for t, v in sorted(led.items(), key=lambda kv: -kv[1])[:4])
                     if led else "")
-        signal = "close" if spec["sma"] == 0 else f"{spec['sma']}-day moving average"
         self._header(c, f"The Top Strategy: {self._label(sid)}")
         items = [
-            f"<b>What it is.</b> At each month end, rank seven ETFs (US large caps, the Nasdaq-100, long and "
-            f"intermediate Treasuries, gold, oil and high-yield credit) by the % change of their {signal} over "
-            f"{spec['lookback_days']} days, and hold the leader for the month.",
+            f"<b>What it is.</b> At each month end, rank six ETFs (US large caps, the Nasdaq-100, long and "
+            f"intermediate Treasuries, gold and oil) and cash by the % change of their {spec['ma']}-month moving "
+            f"average over the last {spec['lookback']} months, and hold the leader for the month (cash only when "
+            "every ETF's average is falling).",
             f"<b>Returns.</b> {pct(s['total_return'])} total return ({pct(s['cagr'])} a year) against "
             f"{pct(sc.at['SPY', 'total_return'])} for SPY and {pct(sc.at['QQQ', 'total_return'])} for QQQ, "
             f"{self.window}.",
             f"<b>Correlation profile.</b> A correlation with SPY of {num(corr['SPY'])}, versus {num(sc.at['QQQ', 'corr_spy'])} "
             f"for QQQ; correlation with TLT of {num(corr['TLT'])} and with GLD of {num(corr['GLD'])}.",
-            "<b>Macro.</b> It rotates across a macro basket of stocks, bonds, gold, oil and credit, following whichever "
-            "asset class is trending" + (f"; months led: {led_text}." if led_text else "."),
+            "<b>Macro.</b> It rotates across a macro basket of stocks, bonds, gold, oil and cash, following whichever "
+            "asset class is trending" + (f"; months held: {led_text}." if led_text else "."),
             f"<b>Diversification.</b> As a {w}% sleeve next to SPY: {pct(blend['cagr'])} a year vs {pct(spy_fit['cagr'])}, "
             f"volatility {pct(blend['volatility'])} vs {pct(spy_fit['volatility'])}, max drawdown "
             f"{pct(blend['max_drawdown'])} vs {pct(spy_fit['max_drawdown'])}.",
@@ -462,7 +462,7 @@ class Pitchbook(Deck):
         descriptions = {
             "A": "Executive summary, strategy, round 1, analysis table 1, PM selection and proposals, decision log, "
                  "round 2, analysis table 2",
-            "B": "Risk slides and the diversification section",
+            "B": "Why it worked (holdings and stress months), risk slides and the diversification section",
             "C": "The strategy meeting, and the full harness, hooks, guardrails and evals pages",
             "D": "Full profiles of the fictional investment team",
             "E": "The full presentation's important disclosures",

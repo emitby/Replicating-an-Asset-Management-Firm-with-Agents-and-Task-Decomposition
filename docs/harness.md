@@ -6,9 +6,9 @@ The harness is the deterministic code that runs the agents: the firm's "operatio
 
 | Stage | Agent | Validator checks |
 |---|---|---|
-| `data` | Data Agent | All seven ETFs and ^IRX present, no missing ETF prices |
-| `research1` | Research Agent | The whole 84-strategy grid saved and scored |
-| `pm1` | Portfolio Manager Agent | Top 5 equals the code ranking; 5 proposals, none repeating round 1 |
+| `data` | Data Agent | All six ETFs and ^IRX present, no missing ETF prices |
+| `research1` | Research Agent | The whole 225-cell grid saved and scored |
+| `pm1` | Portfolio Manager Agent | Top 5 equals the code ranking (twins counted once); 5 proposals, none repeating round 1 |
 | `research2` | Research Agent | Every proposal run and scored |
 | `pm2` | Portfolio Manager Agent | Final line-up equals `apply_replacement`; meeting written |
 | `analytics` | Analytics Agent | Every window, portfolio fit, 5–9 findings |
@@ -74,12 +74,12 @@ After the presentation stage, the harness writes `manifest.json`. It then re-ren
 
 | Field | Value |
 |---|---|
-| `RankingConfig.universe` | SPY, QQQ, TLT, IEF, GLD, USO, JNK |
-| `signals` | 0 (close), 20, 50, 200 |
-| `lookbacks` | 15–180 days |
-| `portfolios` | Top 1, Top 3 mix, Long top 3 short negatives |
+| `RankingConfig.universe` | SPY, QQQ, CASH, USO, GLD, TLT, IEF (in tie-break order; CASH is synthetic) |
+| `start` | 2015-01-01 |
+| `ma_terms` | 1–15 months |
+| `lookbacks` | 1–15 months |
 | `top_n`, `n_proposals` | 5, 5 |
-| `sma_range`, `lookback_range` | 5–250, 10–365 |
+| `ma_range`, `lookback_range` | 1–24, 1–24 months |
 | `blend_weight` | 0.2 |
 | `cost_bps` | 0 |
 | `PipelineConfig` | model `claude-opus-5-5`, turn limit, token budget, offline flag |

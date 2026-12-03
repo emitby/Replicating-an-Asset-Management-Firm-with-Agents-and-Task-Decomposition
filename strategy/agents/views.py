@@ -9,7 +9,7 @@ import pandas as pd
 from strategy.agents.display import display
 from strategy.config import BENCHMARKS
 from strategy.paths import write_json, write_text
-from strategy.ranking import daily_rf, score
+from strategy.ranking import daily_rf, score, stream_key
 
 METRIC_COLS = ["total_return", "excess_vs_spy", "cagr", "max_drawdown", "volatility", "sharpe", "corr_spy"]
 
@@ -60,15 +60,81 @@ def window(ctx):
 
 
 def scored_picks(picks, window_start):
-    """The picks that were held during the scored window: from the last pick before its start onward."""
+    """The picks that were held during the scored window: from the last pick before its start onward.
+
+    The final row of `picks` is the current signal (made at the latest month end, not yet held for a
+    full month), so it is excluded.
+    """
     first = picks.index[picks.index < window_start][-1]
-    return picks.loc[first:]
+    return picks.loc[first:].iloc[:-1]
+
+
+def stream_keys(ctx):
+    """Strategy id -> `ranking.stream_key` of its scored returns; equal keys are twins (same picks)."""
+    return {sid: stream_key(ctx.returns[sid]) for sid in ctx.specs if sid in ctx.returns.columns}
 
 
 def leader_mix(picks, window_start):
     """Share of scored months each ETF was the top-ranked pick (display-ready, best first)."""
     led = scored_picks(picks, window_start)[0].value_counts(normalize=True)
     return {t: f"{v * 100:.0f}%" for t, v in led.items()}
+
+
+def _total(rets):
+    """Compounded total return of a daily return series."""
+    return float((1 + rets).prod() - 1)
+
+
+def robustness(ctx, ids, focus):
+    """Is a strong grid cell a lucky pick or part of a strong region? Full precision, for `ctx.facts`.
+
+    For each strategy in `focus` (round-1 ids such as the top 5), the round-1 cells within one and
+    two steps of its MA term and lookback (itself excluded) are summarized, along with its rank in each
+    half of the scored window. A best cell surrounded by weak neighbours, or one that ranks well in only
+    one half, is more likely a goal-seeked parameter that happened to fit this history.
+
+    Args:
+        ctx: the run context (scores and returns for every id in `ids`).
+        ids: the round-1 grid ids.
+        focus: ids to report on.
+
+    Returns:
+        dict with ``halves`` (the two date ranges), ``grid`` (median total return and shares of cells
+        beating SPY and QQQ, per half too) and ``strategies`` (id -> neighbourhood and half-period facts).
+    """
+    specs = {sid: ctx.specs[sid] for sid in ids}
+    total = ctx.scores["total_return"]
+    dates = ctx.returns.index
+    mid = dates[len(dates) // 2]
+    halves = {"first_half": ctx.returns.loc[:mid].iloc[:-1], "second_half": ctx.returns.loc[mid:]}
+    half_tot = {h: frame[list(ids) + ["SPY", "QQQ"]].add(1).prod() - 1 for h, frame in halves.items()}
+    out = {"halves": {h: f"{f.index[0].date()} to {f.index[-1].date()}" for h, f in halves.items()},
+           "grid": {"median_total_return": float(total.loc[ids].median()),
+                    "share_beating_spy": float((total.loc[ids] > total["SPY"]).mean()),
+                    "share_beating_qqq": float((total.loc[ids] > total["QQQ"]).mean())},
+           "strategies": {}}
+    for h, t in half_tot.items():
+        out["grid"][h] = {"median_total_return": float(t.loc[ids].median()), "spy_total_return": float(t["SPY"]),
+                          "qqq_total_return": float(t["QQQ"]),
+                          "share_beating_spy": float((t.loc[ids] > t["SPY"]).mean()),
+                          "share_beating_qqq": float((t.loc[ids] > t["QQQ"]).mean())}
+    for sid in focus:
+        s = specs[sid]
+        facts = {"label": s.label}
+        for radius in (1, 2):
+            near = [i for i, o in specs.items() if i != sid
+                    and abs(o.ma - s.ma) <= radius and abs(o.lookback - s.lookback) <= radius]
+            vals = total.loc[near]
+            facts[f"within_{radius}"] = {"cells": len(near), "mean_total_return": float(vals.mean()),
+                                         "min_total_return": float(vals.min()),
+                                         "share_beating_spy": float((vals > total["SPY"]).mean()),
+                                         "share_beating_qqq": float((vals > total["QQQ"]).mean())}
+        for h, t in half_tot.items():
+            grid_t = t.loc[ids]
+            facts[h] = {"total_return": float(t[sid]), "rank": int((grid_t > t[sid]).sum()) + 1,
+                        "of": len(ids)}
+        out["strategies"][sid] = facts
+    return out
 
 
 def save_research(ctx):

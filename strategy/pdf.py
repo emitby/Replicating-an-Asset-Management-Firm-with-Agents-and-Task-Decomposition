@@ -39,7 +39,7 @@ from strategy.ranking import rule_text
 from strategy.team import FICTIONAL_LABEL
 
 TITLE = "Agentic Capital Management Strategy Presentation"
-SUBTITLE = ("Month-end ETF ranking on price and moving-average trends: AI research, portfolio manager review "
+SUBTITLE = ("Monthly top-ETF rotation on moving-average trends: AI research, portfolio manager review "
             "and results")
 AUTHOR = "Agentic Capital Management (AI multi-agent research pipeline)"
 
@@ -51,9 +51,9 @@ LIGHT = colors.HexColor("#eef3f8")
 GREEN = colors.HexColor("#2e7d4f")
 
 # Agent-written slide sections, in deck order. The code pages are placed between them (see `Deck.pages`).
-SECTIONS = ("executive_summary", "strategy", "round1", "pm_selection", "round2", "risk", "diversification")
+SECTIONS = ("executive_summary", "strategy", "round1", "pm_selection", "round2", "drivers", "risk", "diversification")
 SECTION_LIMITS = {"executive_summary": (1, 2), "strategy": (1, 2), "round1": (1, 3), "pm_selection": (1, 2),
-                  "round2": (1, 2), "risk": (1, 2), "diversification": (1, 2)}
+                  "round2": (1, 2), "drivers": (1, 2), "risk": (1, 2), "diversification": (1, 2)}
 TABLE_PAGE_PREFIX = "Analysis Table"
 # The PM's two feedback pages (user request): kind -> (page title, simulated-content stamp).
 FEEDBACK_PAGES = {
@@ -81,14 +81,15 @@ DISCLOSURES = [
     "made that any account will or is likely to achieve similar results.",
     "<b>Methodology.</b> {rule} Returns use adjusted closing prices, which include dividends. Strategies are scored "
     "over a common window ({window}); the final year is year-to-date.",
-    "<b>Costs and shorting.</b> Results <b>exclude trading costs</b>, management fees and taxes; strategies that "
-    "change holdings often would be affected most. The long/short variant ignores borrow costs and interest on "
-    "short proceeds; short positions can lose more than their initial value.",
+    "<b>Costs and cash.</b> Results <b>exclude trading costs</b>, management fees and taxes; strategies that "
+    "change holdings often would be affected most. Months in CASH earn 0%: no interest is credited, which "
+    "understates those months when T-bill yields were positive.",
     "<b>Portfolio blends.</b> SPY + strategy blends are rebalanced daily to fixed weights, without costs; this is a "
     "simplification of how a real portfolio would be managed.",
-    "<b>Risk.</b> Investing involves risk, including loss of principal. Ranking strategies can concentrate in one "
-    "ETF, switch holdings frequently, lag trend reversals and underperform buy-and-hold for long periods. Oil (USO), "
-    "high-yield credit (JNK), gold (GLD) and Treasury (TLT, IEF) ETFs carry their own risks, including sharp losses.",
+    "<b>Risk.</b> Investing involves risk, including loss of principal. The strategy holds a single asset at a "
+    "time, so one position's loss is the whole portfolio's loss; it can lag trend reversals by months and "
+    "underperform buy-and-hold for long periods. Oil (USO), gold (GLD) and Treasury (TLT, IEF) ETFs carry their own "
+    "risks, including sharp losses; USO tracks oil futures and can diverge from spot oil prices.",
     "<b>Data.</b> Prices from Yahoo Finance via the yfinance library; not independently verified. The risk-free rate "
     "is the 13-week Treasury bill yield (^IRX).",
     f"<b>AI-generated content and personas.</b> The research, decisions, meeting script and slides were produced by "
@@ -172,6 +173,7 @@ class RunArtifacts:
     team: dict
     manifest: dict
     returns: pd.DataFrame
+    prices: pd.DataFrame = None     # daily closes of every ETF (prices.csv); None for runs saved without it
 
     @property
     def scores(self):
@@ -187,7 +189,7 @@ class RunArtifacts:
 
     @property
     def specs(self):
-        """Strategy id -> spec dict (portfolio, sma, signal, lookback_days, label)."""
+        """Strategy id -> spec dict (id, label, ma, lookback)."""
         return self.research["strategies"]
 
     @property
@@ -219,9 +221,13 @@ def load_run(run_dir):
         raise FileNotFoundError(f"{run_dir.name} is missing {missing}; the PDF can't be built from it.")
     manifest = read_json(run_dir / "manifest.json") if (run_dir / "manifest.json").exists() else {}
     returns = pd.read_csv(run_dir / "strategy_returns.csv", index_col=0, parse_dates=True)
+    # Optional: the ETF correlation grid needs every ETF's prices, not only the SPY/QQQ returns saved with strategies.
+    prices = (pd.read_csv(run_dir / "prices.csv", index_col=0, parse_dates=True)
+              if (run_dir / "prices.csv").exists() else None)
     return RunArtifacts(run_dir, read_json(run_dir / "deck.json"), read_json(run_dir / "research.json"),
                         read_json(run_dir / "pm.json"), read_json(run_dir / "dialogue.json"),
-                        read_json(run_dir / "analytics.json"), read_json(run_dir / "team.json"), manifest, returns)
+                        read_json(run_dir / "analytics.json"), read_json(run_dir / "team.json"), manifest, returns,
+                        prices)
 
 
 def build_from_run(run_dir, out_name="presentation.pdf"):
@@ -249,9 +255,11 @@ class Deck:
     def __init__(self, art, charts):
         self.art = art
         self.charts = charts
-        self.cfg = RankingConfig(**{k: tuple(v) if isinstance(v, list) else v
-                                    for k, v in art.manifest.get("strategy_params", {}).items()}) \
-            if art.manifest.get("strategy_params") else RankingConfig()
+        # Rebuild the run's config; keys a newer RankingConfig no longer has are ignored.
+        fields = RankingConfig.__dataclass_fields__
+        params = {k: tuple(v) if isinstance(v, list) else v
+                  for k, v in art.manifest.get("strategy_params", {}).items() if k in fields}
+        self.cfg = RankingConfig(**params)
         self.window = f"{art.returns.index.min().date()} to {art.returns.index.max().date()}"
 
     # ------------------------------------------------------------ page plan
@@ -277,6 +285,8 @@ class Deck:
             *self._slides("round2"),
             ("decision_log", {"part": "final"}),
             ("table_rounds", {}),
+            *self._slides("drivers"),
+            *self._why_it_won_page(),
             *self._slides("risk"),
             *self._slides("diversification"),
             ("team", {"members": team[:3], "heading": "Meet the Digital Investment Team (AI-generated, fictional)"}),
@@ -284,7 +294,12 @@ class Deck:
             ("disclosures", {}),
         ]
 
-    PERFORMANCE_PAGES = {"table_grid", "table_rounds", "meeting", "feedback", "decision_log"}
+    PERFORMANCE_PAGES = {"table_grid", "table_rounds", "meeting", "feedback", "decision_log", "why_it_won"}
+
+    def _why_it_won_page(self):
+        """The "why it won" page entry, or nothing for runs saved before attribution or prices existed."""
+        ok = self.art.prices is not None and "attribution" in self.art.analytics and "held" in self.art.analytics
+        return [("why_it_won", {})] if ok else []
 
     DOC_TITLE = TITLE
 
@@ -402,12 +417,15 @@ class Deck:
                 f"replaced it" if reps else f"none of the {cfg.n_proposals} new strategies beat the weakest of the "
                 f"top {cfg.top_n}, so the line-up was kept")
         steps = [
-            f"<b>1. Research Agent, round 1.</b> Backtests all {len(self.art.round1_ids)} combinations of portfolio "
-            "rule, ranking signal (the close or a 20/50/200-day moving average) and lookback, on the same dates, "
-            "against SPY and QQQ buy & hold. It sends the Portfolio Manager its findings, with pros and cons.",
-            f"<b>2. Portfolio Manager Agent, round 1.</b> Selects the top {cfg.top_n} by total return versus SPY "
-            f"(ranking checked by code), explains each pick, and proposes {cfg.n_proposals} new parameter sets, such "
-            "as adjusted lookbacks or moving averages, each with a hypothesis, a pro and a con.",
+            f"<b>1. Research Agent, round 1.</b> Backtests all {len(self.art.round1_ids)} combinations of moving-"
+            f"average term ({min(cfg.ma_terms)}-{max(cfg.ma_terms)} months) and lookback "
+            f"({min(cfg.lookbacks)}-{max(cfg.lookbacks)} months), on the same dates, against SPY and QQQ buy & hold, "
+            "and checks whether the best cells sit in a strong region. It sends the Portfolio Manager its findings, "
+            "with pros and cons.",
+            f"<b>2. Portfolio Manager Agent, round 1.</b> Selects the top {cfg.top_n} distinct strategies by total "
+            f"return versus SPY (ranking checked by code; settings with identical picks count once), explains each "
+            f"pick, and proposes {cfg.n_proposals} new parameter sets beyond the grid, each with a hypothesis, a pro "
+            "and a con.",
             "<b>3. Research Agent, round 2.</b> Runs the proposals on the same dates and reports back.",
             f"<b>4. Portfolio Manager Agent, round 2.</b> A new strategy that beats the weakest of the top "
             f"{cfg.top_n} replaces it: {swap}. The PM explains every final decision.",
@@ -473,7 +491,7 @@ class Deck:
         ya, yb, yc = 5.45 * inch, 3.55 * inch, 1.75 * inch
         n, k, top = len(self.art.round1_ids), self.cfg.n_proposals, self.cfg.top_n
         pm_fill = ORANGE
-        row_a = [("Data Agent", "Fetches 7 ETFs + T-bill rate; quality checks; saves the dataset", NAVY),
+        row_a = [("Data Agent", f"Fetches {len(self.cfg.etfs)} ETFs + T-bill rate (CASH is synthetic); quality checks", NAVY),
                  ("Research Agent: round 1", f"Backtests all {n} strategies on the same dates; findings with pros and cons", NAVY),
                  ("Portfolio Manager: round 1", f"Top {top} by total return vs SPY; proposes {k} new parameter sets", pm_fill),
                  ("Research Agent: round 2", f"Runs the {k} proposals; compares them with the top {top}", NAVY)]
@@ -657,37 +675,58 @@ class Deck:
         self._flow(c, 0.6 * inch + lw + gap, bottom, rw, top - bottom, right)
 
     def _draw_table_grid(self, c):
-        """Analysis table 1 of 2: every round-1 strategy's total return, max drawdown and correlation with SPY."""
+        """Analysis table 1 of 2: every round-1 setting's total return, max drawdown and correlation with SPY.
+
+        Three MA term x lookback matrices: total return across the full width, max drawdown and correlation
+        with SPY side by side below it. The font shrinks until all three fit the page (a 15 x 15 grid is
+        225 cells per metric). Bold cells: the round-1 top 5.
+        """
         self._header(c, f"{TABLE_PAGE_PREFIX} 1 of 2: Round 1, All {len(self.art.round1_ids)} Strategies")
         sc, specs = self.art.scores, self.art.specs
         top5 = {p["id"] for p in self.art.pm["top5"]}
-        rows = list(dict.fromkeys((specs[i]["portfolio"], specs[i]["signal"]) for i in self.art.round1_ids))
-        lbs = sorted({specs[i]["lookback_days"] for i in self.art.round1_ids})
-        cell = {(specs[i]["portfolio"], specs[i]["signal"], specs[i]["lookback_days"]): i for i in self.art.round1_ids}
-        y = PAGE_H - 1.3 * inch
-        # Three 13-row matrices share the page, so the font and padding are tighter than elsewhere.
-        for metric, name, fmt in (("total_return", "Total return", pct), ("max_drawdown", "Max drawdown", pct),
-                                  ("corr_spy", "Correlation with SPY", num)):
-            data = [[f"{name} by lookback (days)"] + [str(d) for d in lbs]]
+        cell = {(specs[i]["ma"], specs[i]["lookback"]): i for i in self.art.round1_ids}
+        mas = sorted({k[0] for k in cell})
+        lbs = sorted({k[1] for k in cell})
+        whole = lambda v: pct(v, 0)
+
+        def matrix(metric, name, fmt, label_w, cell_w, font, pad):
+            data = [[name] + [str(lb) for lb in lbs]]
             bold = []
-            for r, (port, sig) in enumerate(rows, start=1):
-                row = [f"{port} | {sig}"]
-                for j, d in enumerate(lbs, start=1):
-                    sid = cell[(port, sig, d)]
+            for r, ma in enumerate(mas, start=1):
+                row = [f"MA {ma}"]
+                for j, lb in enumerate(lbs, start=1):
+                    sid = cell[(ma, lb)]
                     row.append(fmt(sc.at[sid, metric]))
                     if sid in top5:
                         bold.append((j, r))
                 data.append(row)
-            t = self._table(data, [2.75 * inch] + [0.88 * inch] * len(lbs), font=7.4, pad=0.75, bold_cells=bold)
-            tw, th = t.wrapOn(c, PAGE_W, PAGE_H)
-            t.drawOn(c, (PAGE_W - tw) / 2, y - th)
-            y -= th + 0.1 * inch
+            return self._table(data, [label_w] + [cell_w] * len(lbs), font=font, pad=pad, bold_cells=bold)
+
+        top, bottom, gap = PAGE_H - 1.3 * inch, 1.05 * inch, 0.08 * inch
+        full_w, half_w = PAGE_W - 1.2 * inch, (PAGE_W - 1.2 * inch - 0.25 * inch) / 2
+        for font in (7.0, 6.6, 6.2, 5.8, 5.4):
+            pad = font / 8
+            t1 = matrix("total_return", "Total return | lookback (months)", whole, 1.85 * inch,
+                        (full_w - 1.85 * inch) / len(lbs), font, pad)
+            t2 = matrix("max_drawdown", "Max drawdown", whole, 0.95 * inch, (half_w - 0.95 * inch) / len(lbs), font, pad)
+            t3 = matrix("corr_spy", "Correlation with SPY", num, 1.25 * inch, (half_w - 1.25 * inch) / len(lbs),
+                        font, pad)
+            h1 = t1.wrapOn(c, PAGE_W, PAGE_H)[1]
+            h23 = max(t2.wrapOn(c, PAGE_W, PAGE_H)[1], t3.wrapOn(c, PAGE_W, PAGE_H)[1])
+            if h1 + gap + h23 <= top - bottom:
+                break
+        t1.drawOn(c, 0.6 * inch, top - h1)
+        y = top - h1 - gap
+        t2.drawOn(c, 0.6 * inch, y - t2.wrapOn(c, PAGE_W, PAGE_H)[1])
+        t3.drawOn(c, 0.6 * inch + half_w + 0.25 * inch, y - t3.wrapOn(c, PAGE_W, PAGE_H)[1])
+        y -= h23
         spy, qqq = sc.loc["SPY"], sc.loc["QQQ"]
-        self._flow(c, 0.6 * inch, 0.68 * inch, PAGE_W - 1.2 * inch, max(y - 0.68 * inch, 0.25 * inch), [_p(
-            f"Common window {self.window}. Benchmarks: SPY total return {pct(spy['total_return'])}, max drawdown "
-            f"{pct(spy['max_drawdown'])}; QQQ {pct(qqq['total_return'])}, {pct(qqq['max_drawdown'])}, correlation with SPY "
-            f"{num(qqq['corr_spy'])}. Correlation is of daily returns. Bold: the round-1 top 5 by total return. Signal = the close or an N-day moving average; lookback = calendar days of % change "
-            "ranked at each month end. No trading costs.", "small")])
+        self._flow(c, 0.6 * inch, 0.68 * inch, full_w, max(y - 0.72 * inch, 0.3 * inch), [_p(
+            f"Common window {self.window}. Rows: SMA term (months); columns: lookback (months). Benchmarks: SPY total "
+            f"return {pct(spy['total_return'])}, max drawdown {pct(spy['max_drawdown'])}; QQQ {pct(qqq['total_return'])}, "
+            f"{pct(qqq['max_drawdown'])}, correlation with SPY {num(qqq['corr_spy'])}. Correlation is of daily returns; "
+            "drawdowns are from daily closes. Bold: the round-1 top 5 distinct strategies by total return. "
+            "No trading costs.", "small")])
 
     def _draw_table_rounds(self, c):
         """Analysis table 2 of 2: the PM's rounds, the final line-up by period, and portfolio fit."""
@@ -743,6 +782,142 @@ class Deck:
             f"\"vs SPY\" = total return minus SPY's. 1Y is a total return; longer periods are annualized; SI = the whole "
             f"window. Blend = {100 - w}% SPY + {w}% strategy, rebalanced daily; correlation and blend are measured for the "
             "final strategies and SPY. Sharpe uses the 13-week T-bill. No trading costs.", "small")])
+
+    # Names for well-known market events, used only when a computed month matches one exactly.
+    EVENT_NAMES = {"2020-02": "the Covid crash", "2020-03": "the Covid crash"}
+
+    def _held_in_year(self, sid, year):
+        """(most-held asset, its months, months held) for strategy `sid` in calendar `year`.
+
+        `analytics["held"]` maps each pick date (a month end) to the asset bought there. That asset is
+        held through the *following* month, so a pick is counted in the year of the month after it.
+        """
+        held = self.art.analytics["held"][sid]
+        in_year = [a for d, a in held.items() if (pd.Timestamp(d) + pd.offsets.MonthBegin(1)).year == int(year)]
+        if not in_year:
+            return None, 0, 0
+        top = max(dict.fromkeys(in_year), key=in_year.count)     # ties: the first asset held that year
+        return top, in_year.count(top), len(in_year)
+
+    def _why_it_won_points(self):
+        """The three positives behind the top strategy's lead over SPY and QQQ, all computed from saved analytics.
+
+        1. The asset that compounded the most while held (QQQ in the example run): months held and return.
+        2. QQQ's worst calendar year: what the strategy mostly held and how it did against QQQ and SPY.
+        3. Other rallies: the strategy's best remaining calendar year and what it held, plus SPY's single
+           worst month and what the strategy held then (when it gained in that month).
+
+        Returns:
+            (top strategy id, [(heading, ReportLab mini-HTML text), ...]).
+        """
+        an = self.art.analytics
+        sid = self.art.pm["final"]["final"][0]
+        att = an["attribution"][sid]
+        years = an["calendar_years"]
+        num_year = lambda y: f"{y}{' YTD' if str(y) == str(max(years)) else ''}"
+
+        lead, info = max(att["by_asset"].items(), key=lambda kv: kv[1]["compounded_return"])
+        p1 = (f"It owned {lead} while {lead} trended",
+              f"{sid} made <b>{pct(info['compounded_return'])}</b> over the {info['months']} months it held {lead} "
+              f"({pct(info['share_of_months'], 0)} of all months).")
+
+        bear = min(years, key=lambda y: years[y]["QQQ"])
+        asset, n, total = self._held_in_year(sid, bear)
+        q, s, strat = years[bear]["QQQ"], years[bear]["SPY"], years[bear][sid]
+        verb = lambda v: f"fell {pct(-v)}" if v < 0 else f"returned {pct(v)}"
+        p2 = ("It got out when stocks stopped trending",
+              f"In {num_year(bear)}, QQQ's worst year here, it held {asset} for {n} of {total} months and "
+              f"{'gained' if strat >= 0 else 'returned'} <b>{pct(strat)}</b> while QQQ {verb(q)} and SPY {verb(s)}.")
+
+        best = max((y for y in years if y != bear), key=lambda y: years[y][sid])
+        asset_b, n_b, total_b = self._held_in_year(sid, best)
+        text = (f"{asset_b} in {num_year(best)}: <b>{pct(years[best][sid])}</b>, against {pct(years[best]['SPY'])} "
+                f"for SPY and {pct(years[best]['QQQ'])} for QQQ ({asset_b} held {n_b} of {total_b} months).")
+        worst = min(att["spy_worst_months"]["detail"], key=lambda d: d["spy"])
+        if worst["strategy"] > 0:
+            event = self.EVENT_NAMES.get(worst["month"])
+            text += (f" In SPY's worst month, {worst['month']}{f' ({event})' if event else ''}, it held "
+                     f"{worst['held']} and gained <b>{pct(worst['strategy'])}</b> while SPY fell {pct(-worst['spy'])}.")
+        p3 = ("It caught other rallies", text)
+        return sid, [p1, p2, p3]
+
+    def _etf_correlations(self, ids):
+        """Correlation of daily returns against every asset of the universe, for strategies `ids` and the ETFs.
+
+        Rows: each strategy in `ids`, then each ETF (so the strategies can be compared with, e.g., QQQ's
+        correlation with SPY). ETF returns come from the saved prices over the same dates as the strategies
+        (the common window), so the SPY and QQQ columns equal the scores' correlation figures. CASH has a
+        constant price, so its returns have no variance and its correlation is undefined (NaN, shown "n/a").
+        """
+        rets = self.art.returns
+        etf = self.art.prices.pct_change().reindex(rets.index)
+        etfs = [t for t in self.cfg.universe if t in etf.columns]
+        rows = pd.concat([rets[ids], etf[etfs]], axis=1)
+        return pd.DataFrame({t: (rows.corrwith(etf[t]) if t in etfs else pd.Series(float("nan"), index=rows.columns))
+                             for t in self.cfg.universe})
+
+    @staticmethod
+    def _corr_shade(v):
+        """Cell colour for a correlation: navy shades for positive values, orange for negative, white near 0."""
+        if v != v:
+            return colors.HexColor("#f2f2f2")
+        base = (0x1f, 0x4e, 0x79) if v >= 0 else (0xc5, 0x5a, 0x11)
+        t = min(abs(v), 1.0)
+        return colors.Color(*[(255 + (b - 255) * t) / 255 for b in base])
+
+    def _draw_why_it_won(self, c):
+        """Why the top strategy beat SPY and QQQ (three green positives), and its correlation with every ETF.
+
+        Top: three code-computed "Positive" callouts. Bottom: a shaded grid of daily-return correlations of
+        the final line-up and the round-2 proposals against each asset in the universe.
+        """
+        sid, points = self._why_it_won_points()
+        self._header(c, "Why It Beat SPY and QQQ, and Its Correlation with Every ETF in the Universe")
+        full_w = PAGE_W - 1.2 * inch
+        gap, box_h = 0.2 * inch, 1.75 * inch
+        box_w = (full_w - 2 * gap) / 3
+        top = PAGE_H - 1.3 * inch
+        for i, (head, text) in enumerate(points):
+            x = 0.6 * inch + i * (box_w + gap)
+            c.setFillColor(colors.HexColor("#e8f3ec"))
+            c.roundRect(x, top - box_h, box_w, box_h, 6, fill=1, stroke=0)
+            c.setFillColor(GREEN)
+            c.rect(x, top - box_h, 0.07 * inch, box_h, fill=1, stroke=0)
+            pad = 0.15 * inch
+            self._flow(c, x + pad, top - box_h + 0.08 * inch, box_w - 1.4 * pad, box_h - 0.16 * inch, [
+                _p("<font color='#2e7d4f'><b>POSITIVE</b></font>", "small"),
+                _p(f"<font color='#2e7d4f'><b>{_safe(head)}</b></font>", "h2"),
+                _p(text, "body")])
+
+        final = self.art.pm["final"]["final"]
+        ids = [*final, *[p["id"] for p in self.art.pm["proposals"] if p["id"] not in final]]
+        corr = self._etf_correlations(ids)
+        data = [["Correlation of daily returns", *corr.columns]]
+        style = []
+        for r, i in enumerate(corr.index, start=1):
+            tag = "final" if i in final else ("round-2 proposal" if i in ids else None)
+            label = f"{self._label(i)} ({tag})" if tag else f"ETF: {i}"
+            data.append([label, *[num(v) for v in corr.loc[i]]])
+            if r == len(ids) + 1:      # a rule between the strategy rows and the ETF rows
+                style.append(("LINEABOVE", (0, r), (-1, r), 1.2, NAVY))
+            for j, v in enumerate(corr.loc[i], start=1):
+                style.append(("BACKGROUND", (j, r), (j, r), self._corr_shade(v)))
+                if v == v and abs(v) > 0.55:
+                    style.append(("TEXTCOLOR", (j, r), (j, r), colors.white))
+        bold = [r for r, i in enumerate(ids, start=1) if i in final]
+        label_w = 2.9 * inch
+        t = self._table(data, [label_w] + [(full_w - label_w) / len(corr.columns)] * len(corr.columns),
+                        font=8.2, pad=2.0, bold_rows=bold)
+        t.setStyle(TableStyle([("ALIGN", (1, 0), (-1, -1), "CENTER"), *style]))
+        y = top - box_h - 0.2 * inch
+        tw, th = t.wrapOn(c, PAGE_W, PAGE_H)
+        t.drawOn(c, 0.6 * inch, y - th)
+        y -= th + 0.06 * inch
+        self._flow(c, 0.6 * inch, 0.68 * inch, full_w, max(y - 0.68 * inch, 0.25 * inch), [_p(
+            f"Common window {self.window}. Correlation of daily returns with each asset of the universe; navy = "
+            "positive, orange = negative, darker = stronger. CASH has a constant price, so its correlation is undefined "
+            f"(n/a). Bold rows: the final line-up; the rows below the rule are the ETFs themselves, for comparison. Positives above are for {_safe(self._label(sid))}, the top "
+            "strategy, computed from this run's attribution and calendar-year results. No trading costs.", "small")])
 
     def _draw_team(self, c, members, heading):
         """Three fictional team member cards, each stamped with the fictional label."""

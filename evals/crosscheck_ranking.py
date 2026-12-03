@@ -1,91 +1,96 @@
 """Independent cross-check: the research notebook's own code, re-run against the pipeline's results.
 
-`notebook_returns` reproduces `download_prices.ipynb` cells 17, 25 and 27
-(`month_ends`, `trailing_change`, `month_end_mix`, `month_end_long_short`)
-almost verbatim. It deliberately imports nothing from `strategy.ranking`, so a
-bug in the engine can't hide in a shared helper (lesson: an independent
-implementation is cheap insurance).
+`notebook_monthly_returns` reproduces `download_prices_momentum.ipynb` cells 7, 10
+and 12 (month-end sampling with the "no partial closes" rule, the rolling SMA, the
+lookback % change, CASH as a constant price, ``idxmax`` for the leader and the
+one-period forward return) almost verbatim. It deliberately imports nothing from
+`strategy.ranking`, so a bug in the engine can't hide in a shared helper (lesson:
+an independent implementation is cheap insurance).
+
+The notebook works in monthly returns and the pipeline in daily returns, so the
+pipeline's daily returns are compounded into the notebook's holding months before
+comparing. The check also confirms that the pipeline scores exactly the notebook's
+common periods (the months where every grid setting has a pick).
 """
 
+import re
+
+import numpy as np
 import pandas as pd
 
-PORTFOLIO_WEIGHTS = {"T1": (1.0,), "T3": (0.5, 0.3, 0.2), "LS": (0.5, 0.3, 0.2)}
+_ID = re.compile(r"^MA(\d+)-LB(\d+)$")
 
 
-def _month_ends(close):
-    month_ends = close.groupby(close.index.to_period("M")).tail(1).index
-    return month_ends[month_ends < close.index[-1]]  # the current month isn't over yet
+def _period_close(close, now):
+    """Notebook cell 7: last close of each month; drop the last row if its month isn't over at `now`."""
+    period_close = close.groupby(close.index.to_period("M")).tail(1)
+    last = period_close.index[-1]
+    if now < last.to_period("M").end_time:
+        period_close = period_close.iloc[:-1]
+    return period_close
 
 
-def _trailing_change(signal, days, month_ends):
-    past = signal.reindex(signal.index - pd.Timedelta(days=days), method="ffill").set_axis(signal.index)
-    return (signal / past - 1).loc[month_ends].dropna()
-
-
-def _month_end_mix(px, signal, days, weights, month_ends):
-    trailing = _trailing_change(signal, days, month_ends)
-    picks = pd.DataFrame([row.nlargest(len(weights)).index for _, row in trailing.iterrows()], index=trailing.index)
-    period_ends = list(picks.index[1:]) + [px.index[-1]]
-    rets = []
-    for start, end, held in zip(picks.index, period_ends, picks.itertuples(index=False)):
-        path = px.loc[start:end, list(held)]
-        value = (path / path.iloc[0]).mul(list(weights)).sum(axis=1)
-        rets.append(value.pct_change().iloc[1:])
-    return pd.concat(rets)
-
-
-def _month_end_long_short(px, signal, days, long_weights, month_ends):
-    trailing = _trailing_change(signal, days, month_ends)
-    period_ends = list(trailing.index[1:]) + [px.index[-1]]
-    rets = []
-    for (start, row), end in zip(trailing.iterrows(), period_ends):
-        longs = row.nlargest(len(long_weights)).index
-        short = row.index[(row < 0) & ~row.index.isin(longs)]
-        moved = px.loc[start:end] / px.loc[start] - 1
-        value = 1 + moved[longs].mul(list(long_weights)).sum(axis=1)
-        if len(short):
-            value -= moved[short].mean(axis=1)
-        rets.append(value.pct_change().iloc[1:])
-    return pd.concat(rets)
-
-
-def notebook_returns(close, sid):
-    """Daily returns of strategy `sid` (e.g. ``T3-SMA200-180d``) computed the notebook's way.
+def notebook_monthly_returns(close, universe, ma, lookback, now):
+    """Monthly forward returns of holding the top-ranked asset, computed the notebook's way.
 
     Args:
-        close: daily adjusted closes of the universe, no missing values.
-        sid: a strategy id: portfolio code (T1, T3, LS), signal (CLOSE or SMA<n>), lookback (<days>d).
+        close: daily adjusted closes of the ETFs (no CASH column).
+        universe: ranked tickers in the notebook's order, including ``"CASH"``.
+        ma: SMA term in months.
+        lookback: lookback in months.
+        now: the time the data was taken (decides whether the last month is complete).
 
     Returns:
-        A Series of daily returns.
+        A Series of plain (not 1 +) forward returns indexed by the month end of each pick.
     """
-    code, signal_code, days = sid.split("-")
-    n = 0 if signal_code == "CLOSE" else int(signal_code[3:])
-    signal = close if n == 0 else close.rolling(n).mean()
-    ends = _month_ends(close)
-    fn = _month_end_long_short if code == "LS" else _month_end_mix
-    return fn(close, signal, int(days[:-1]), PORTFOLIO_WEIGHTS[code], ends)
+    period_close = _period_close(close, now).copy()
+    fwd_ret = period_close.shift(-1) / period_close - 1
+    period_close["CASH"] = 1.0               # cell 12: constant price, so its SMA return is always 0
+    fwd_ret["CASH"] = 0.0
+    fwd_ret.loc[fwd_ret.index[-1], "CASH"] = float("nan")
+    sma_g = period_close[list(universe)].rolling(ma).mean()
+    leader = (sma_g / sma_g.shift(lookback) - 1).dropna().idxmax(axis=1)
+    return pd.Series([fwd_ret.at[d, t] for d, t in leader.items()], index=leader.index).dropna()
 
 
-def crosscheck(prices, returns, universe, tol=1e-10):
+def _to_months(daily, ends):
+    """Compound daily returns into holding months labelled by the month end that opened them."""
+    opened = ends[np.searchsorted(ends, daily.index, side="left") - 1]
+    return (1 + daily).groupby(opened).prod() - 1
+
+
+def crosscheck(prices, returns, universe, grid_ids=None, tol=1e-10):
     """Compare every strategy column of the pipeline's saved returns with the notebook implementation.
 
     Args:
         prices: the run's prices.csv.
         returns: the run's strategy_returns.csv (strategy columns plus SPY, QQQ, rf).
-        universe: the ETF tickers.
-        tol: maximum absolute difference in any daily return.
+        universe: ranked tickers in tie-break order (with ``"CASH"``).
+        grid_ids: the round-1 ids; the notebook's common periods are those where all of them have a
+            pick. Default: every strategy column.
+        tol: maximum absolute difference in any monthly return.
 
     Returns:
-        {"checked": n, "max_abs_diff": float, "mismatched": [ids]}.
+        {"checked": n, "max_abs_diff": float, "mismatched": [ids], "same_months": bool,
+         "months": int}.
     """
-    close = prices[list(universe)].dropna()
+    etfs = [t for t in universe if t != "CASH"]
+    close = prices[etfs].dropna()
+    now = close.index[-1] + pd.Timedelta(days=1)   # prices hold completed sessions up to the day before the run
     ids = [c for c in returns.columns if c not in ("SPY", "QQQ", "rf")]
+    ref = {}
+    for sid in ids:
+        m = _ID.match(sid)
+        ref[sid] = notebook_monthly_returns(close, universe, int(m.group(1)), int(m.group(2)), now)
+    common = pd.DataFrame({sid: ref[sid] for sid in (grid_ids or ids)}).dropna().index   # notebook: grid_rets.dropna()
+    ends = _period_close(close, now).index
     worst, bad = 0.0, []
     for sid in ids:
-        ref = notebook_returns(close, sid).reindex(returns.index)
-        diff = float((ref - returns[sid]).abs().max())
+        ours = _to_months(returns[sid].dropna(), ends)
+        diff = float((ours - ref[sid].reindex(ours.index)).abs().max(skipna=False))   # a missing month fails
         worst = max(worst, diff)
         if not diff <= tol:
             bad.append(sid)
-    return {"checked": len(ids), "max_abs_diff": worst, "mismatched": bad}
+    months = _to_months(returns[ids[0]].dropna(), ends).index
+    return {"checked": len(ids), "max_abs_diff": worst, "mismatched": bad,
+            "same_months": bool(months.equals(common)), "months": len(months)}

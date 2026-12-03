@@ -1,11 +1,14 @@
-"""Data Agent: fetches the seven-ETF universe and ^IRX from Yahoo Finance and certifies the dataset."""
+"""Data Agent: fetches the six ETFs of the universe and ^IRX from Yahoo Finance and certifies the dataset.
+
+CASH, the seventh ranked asset, is a constant price added by the ranking engine; it is never fetched.
+"""
 
 from strategy.agents.runtime import Agent, Tool, ToolError, schema
-from strategy.config import ALLOWED_TICKERS, UNIVERSE
+from strategy.config import ALLOWED_TICKERS, ETFS
 from strategy.data import DataError, clean, dataset_hash, fetch_prices, quality_report
 from strategy.paths import write_json, write_text
 
-PROMPT = """You are the Data Agent at Agentic Capital Management, an AI-run research pipeline. You prepare the daily price dataset for a month-end ETF ranking strategy across {universe}.
+PROMPT = """You are the Data Agent at Agentic Capital Management, an AI-run research pipeline. You prepare the daily price dataset for a monthly top-ETF rotation across {universe} (plus CASH, a constant price the ranking engine adds itself; it is not a ticker and is never fetched).
 
 Your job:
 1. Fetch adjusted daily closes for {universe} and ^IRX (the 13-week T-bill yield, used as the risk-free rate), starting from the requested date.
@@ -13,7 +16,7 @@ Your job:
 3. Save the dataset. Saving keeps only days when every ETF traded and only completed sessions, and carries the T-bill yield forward over its own holidays.
 4. Reply with a short data note: date range, row count, any issues found and how they were handled, and anything downstream agents should know.
 
-Rules: only the allowed tickers exist for this pipeline. If a fetch fails, retry once, then report the failure clearly. Never invent data or statistics: report only what the tools return.""".format(universe=", ".join(UNIVERSE))
+Rules: only the allowed tickers exist for this pipeline. If a fetch fails, retry once, then report the failure clearly. Never invent data or statistics: report only what the tools return.""".format(universe=", ".join(ETFS))
 
 
 def build(ctx):

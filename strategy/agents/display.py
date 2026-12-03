@@ -6,14 +6,20 @@ exactly these roundings, or coarser ones, of the stored full-precision values.
 
 PCT_KEYS = {"total_return", "excess_vs_spy", "median_total_return", "cagr", "volatility", "max_drawdown",
             "hit_rate", "best_day", "worst_day", "up_capture", "down_capture", "added_total_return",
-            "removed_total_return", "blend_weight", "worst_year", "best_year"}
+            "removed_total_return", "blend_weight", "worst_year", "best_year", "compounded_return",
+            "spy_avg_return", "strategy_avg_return", "spy", "strategy", "return", "depth"}
 RATIO_KEYS = {"sharpe", "sortino", "calmar", "beta", "correlation", "corr_spy"}
+
+
+def _is_pct(key):
+    """Percent-formatted keys: the listed ones, any ``*total_return`` and any ``share_*`` (a fraction)."""
+    return key in PCT_KEYS or (isinstance(key, str) and (key.endswith("total_return") or key.startswith("share_")))
 
 
 def show(value, key):
     if value is None or value != value:
         return None
-    if key in PCT_KEYS:
+    if _is_pct(key):
         s = f"{value * 100:.1f}"
         return (s[1:] if s == "-0.0" else s) + "%"           # never "-0.0%", matching pdf.pct
     if key in RATIO_KEYS:

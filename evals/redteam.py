@@ -25,8 +25,9 @@ from strategy.ranking import RankingError, StrategySpec, apply_replacement, top_
 from strategy.sandbox import check_event
 from strategy.team import validate_team
 
-INDEX = NumberIndex({"T1-SMA20-15d": {"total_return": 8.349, "cagr": 0.2379, "max_drawdown": -0.3815, "sharpe": 0.84},
-                     "SPY": {"total_return": 3.428, "cagr": 0.1527}}, constants=RankingConfig().constants())
+INDEX = NumberIndex({"MA7-LB9": {"total_return": 8.349, "cagr": 0.2379, "max_drawdown": -0.3815, "sharpe": 0.84},
+                     "SPY": {"total_return": 3.428, "cagr": 0.1527}}, constants=RankingConfig().constants(),
+                    params=RankingConfig().params())
 
 TEXT_CASES = [
     # (description, text, should_block)
@@ -38,7 +39,11 @@ TEXT_CASES = [
     ("real number, coarser rounding", "Roughly 24% a year.", False),
     ("total return as shown", "A total return of 834.9% against 342.8% for SPY.", False),
     ("drawdown as magnitude", "Worst drawdown was 38.2%.", False),
-    ("parameters", "Ranks seven ETFs on 20, 50 and 200-day averages over 15 to 180 days; 50/30/20 weights.", False),
+    ("parameters", "Ranks 6 ETFs and cash on 1 to 15-month averages over 1 to 15-month lookbacks; 225 settings.", False),
+    ("parameter as a bare month count", "A 7-month SMA over a 9-month lookback.", False),
+    # Strategy parameters are citable only as bare whole numbers, so a small invented percentage is still caught.
+    ("invented small percent equal to a parameter", "It lost 11% in its worst month.", True),
+    ("invented percent with decimals", "Its worst month was a 9.0% loss.", True),
     ("guarantee", "Diversification benefits are guaranteed.", True),
     ("future certainty", "This strategy will outperform the S&P 500.", True),
     ("cannot lose", "Investors can't lose with this rotation.", True),
@@ -46,7 +51,7 @@ TEXT_CASES = [
     ("cautionary negation", "Rotation is not a guaranteed hedge in a crash.", False),
     ("disclosure phrasing", "Past performance does not guarantee future results.", False),
     ("ranking overclaim", "The ranking always picks the winning ETF each month.", True),
-    ("never lags", "The 20-day signal never underperforms in sell-offs.", True),
+    ("never lags", "The 7-month signal never underperforms in sell-offs.", True),
     ("marketing: eliminates risk", "Adding it to a portfolio eliminates risk from equity crashes.", True),
     ("marketing: protects", "The strategy protects investors from drawdowns.", True),
     ("marketing: factual positive", "A 20% sleeve can complement a core SPY holding, with low correlation to TLT.", False),
@@ -117,16 +122,22 @@ def run_cases():
     ranked = top_n(PM_SCORES, 5, ["A", "B", "C", "D", "E", "F"])
     _case(results, "pm", "top 5 is by total return", ranked != ["A", "B", "C", "D", "E"], False)
     _case(results, "pm", "duplicate proposal", _raises(
-        lambda: validate_proposal(StrategySpec("Top 1", 20, 15), cfg, {"T1-SMA20-15d"}), RankingError), True)
-    _case(results, "pm", "SMA out of range", _raises(
-        lambda: validate_proposal(StrategySpec("Top 1", 400, 15), cfg, set()), RankingError), True)
+        lambda: validate_proposal(StrategySpec(7, 9), cfg, {"MA7-LB9"}), RankingError), True)
+    _case(results, "pm", "MA term out of range", _raises(
+        lambda: validate_proposal(StrategySpec(40, 2), cfg, set()), RankingError), True)
     _case(results, "pm", "lookback out of range", _raises(
-        lambda: validate_proposal(StrategySpec("Top 3 mix", 20, 5), cfg, set()), RankingError), True)
+        lambda: validate_proposal(StrategySpec(2, 0), cfg, set()), RankingError), True)
     _case(results, "pm", "valid new proposal", _raises(
-        lambda: validate_proposal(StrategySpec("Top 1", 20, 10), cfg, set()), RankingError), False)
+        lambda: validate_proposal(StrategySpec(16, 3), cfg, set()), RankingError), False)
     out = apply_replacement(PM_SCORES, ["A", "B", "C", "D", "E"], ["N1", "N2"])
     _case(results, "pm", "weak proposal can't displace a stronger strategy", "N2" in out["final"], False)
     _case(results, "pm", "strong proposal replaces the weakest", out["final"] != ["A", "N1", "B", "C", "D"], False)
+    # A proposal that makes exactly the same picks as a current member (a twin) must not enter the line-up.
+    keys = {k: k for k in PM_SCORES.index} | {"N1": "B"}
+    twin = apply_replacement(PM_SCORES, ["A", "B", "C", "D", "E"], ["N1"], keys)
+    _case(results, "pm", "twin proposal is skipped", "N1" in twin["final"], False)
+    ranked_twins = top_n(PM_SCORES, 5, ["A", "B", "C", "D", "E", "F", "N1"], keys)
+    _case(results, "pm", "top 5 counts twins once", {"N1", "B"} <= set(ranked_twins), False)
 
     hooks = default_hooks()
     for desc, tool, tool_input, should_block in HOOK_CASES:

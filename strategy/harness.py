@@ -8,9 +8,10 @@ then a validator checks the stage's artifact. A failed check stops the run
 with a clear error, so a later agent never builds on a bad input.
 
 The Research and Portfolio Manager Agents alternate: the Research Agent runs
-the 84-strategy grid; the PM selects the top 5 and proposes 5 new parameter
-sets; the Research Agent runs them; the PM applies the replacement rule and
-explains the final line-up. Their messages form `dialogue.json`.
+the 225-strategy grid (MA term 1-15 x lookback 1-15 months); the PM selects the
+top 5 distinct strategies and proposes 5 new parameter sets beyond the grid; the
+Research Agent runs them; the PM applies the replacement rule and explains the
+final line-up. Their messages form `dialogue.json`.
 
 The PDF is rendered from saved artifacts only (`strategy.pdf.build_from_run`),
 so after a run it can be edited and rebuilt with ``build-pdf`` without re-running
@@ -24,9 +25,10 @@ from dataclasses import dataclass
 from typing import Callable
 
 from strategy import __version__
+from strategy.agents import views
 from strategy.agents import analytics_agent, data_agent, pm_agent, presentation_agent, research_agent, team_agent
 from strategy.agents.runtime import Trace, make_client
-from strategy.config import UNIVERSE, WINDOWS, PipelineConfig
+from strategy.config import ETFS, WINDOWS, PipelineConfig
 from strategy.context import RunContext
 from strategy.guardrails import check_text
 from strategy.hooks import CallCounter, default_hooks
@@ -61,10 +63,10 @@ def _require(cond, msg):
 
 
 def validate_data(ctx):
-    """The dataset exists and covers every universe ETF plus ^IRX with no gaps."""
+    """The dataset exists and covers every ETF of the universe plus ^IRX with no gaps (CASH is synthetic)."""
     _require(ctx.prices is not None and ctx.path("prices.csv").exists(), "Data Agent did not save a dataset.")
-    _require({*UNIVERSE, "^IRX"} <= set(ctx.prices.columns), "Dataset is missing a ticker.")
-    _require(ctx.prices[list(UNIVERSE)].notna().all().all(), "Dataset has missing ETF prices.")
+    _require({*ETFS, "^IRX"} <= set(ctx.prices.columns), "Dataset is missing a ticker.")
+    _require(ctx.prices[list(ETFS)].notna().all().all(), "Dataset has missing ETF prices.")
 
 
 def validate_research(round_):
@@ -84,15 +86,17 @@ def validate_pm(round_):
     """Validator factory: the PM's decisions follow the rules computed in code."""
     def check(ctx):
         cfg = ctx.cfg.ranking
+        keys = views.stream_keys(ctx)
         if round_ == 1:
-            _require([p["id"] for p in ctx.pm.get("top5", [])] == top_n(ctx.scores, cfg.top_n, ctx.research[1]["ids"]),
-                     "PM top selection does not match the total-return ranking.")
+            _require([p["id"] for p in ctx.pm.get("top5", [])] == top_n(ctx.scores, cfg.top_n, ctx.research[1]["ids"], keys),
+                     "PM top selection does not match the distinct total-return ranking.")
             _require(len(ctx.pm.get("proposals", [])) == cfg.n_proposals, "PM did not propose every strategy.")
             _require(not {p["id"] for p in ctx.pm["proposals"]} & set(ctx.research[1]["ids"]), "A proposal repeats round 1.")
         else:
             final = ctx.pm.get("final")
             _require(final is not None, "PM did not finalize.")
-            expected = apply_replacement(ctx.scores, [p["id"] for p in ctx.pm["top5"]], [p["id"] for p in ctx.pm["proposals"]])
+            expected = apply_replacement(ctx.scores, [p["id"] for p in ctx.pm["top5"]],
+                                         [p["id"] for p in ctx.pm["proposals"]], keys)
             _require(final["final"] == expected["final"], "PM final line-up does not follow the replacement rule.")
             _require(bool(ctx.pm.get("meeting")), "PM did not write the meeting script.")
             _require(set(ctx.pm.get("feedback", {})) == {"constructive", "harsh"}, "PM did not write both feedback scripts.")

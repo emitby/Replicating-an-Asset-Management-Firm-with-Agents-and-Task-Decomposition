@@ -42,7 +42,7 @@ sequenceDiagram
     H->>D: prepare dataset
     D->>D: fetch_prices → check_data_quality → save_dataset
     H->>R: round 1
-    R->>R: run_grid (84) → strategy_detail ×k → save_research (findings, pros/cons, message)
+    R->>R: run_grid (225) → strategy_detail ×k → save_research (findings, pros/cons, message)
     H->>P: round 1 (with the Research message)
     P->>P: get_results → select_top5 (checked vs code ranking) → propose_strategies (5, validated)
     H->>R: round 2
