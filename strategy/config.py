@@ -32,10 +32,13 @@ ANNUALIZE_FROM_MONTHS = 12          # windows shorter than this report total ret
 
 @dataclass(frozen=True)
 class RankingConfig:
-    """Parameters of the monthly top-ETF rotation and of the two research rounds.
+    """Parameters of the monthly top-3 rotation and of the two research rounds.
 
     Attributes:
         universe: assets ranked each month end (ETFs plus CASH), in tie-break order.
+        weights: weight of each rank, best first, reset at every month end (the notebook's "Use 3 Assets"
+            TOP3_WEIGHTS: 50% on the top-ranked asset, 30% on the second, 20% on the third). ``(1.0,)`` gives
+            the notebook's single-ETF "Winning Strategy".
         start: first date of price history (the notebook's START). It fixes when the longest
             setting can first trade, and so the common scoring window.
         ma_terms: round-1 SMA terms, in months (the notebook's MA_TERM grid, 1-15).
@@ -48,6 +51,7 @@ class RankingConfig:
         cost_bps: modeled trading cost (0: the notebook has none, and the deck discloses it).
     """
     universe: tuple = UNIVERSE
+    weights: tuple = (0.5, 0.3, 0.2)
     start: str = "2015-01-01"
     ma_terms: tuple = tuple(range(1, 16))
     lookbacks: tuple = tuple(range(1, 16))
@@ -72,12 +76,14 @@ class RankingConfig:
         """Parameter values agents may mention in prose, matched in any unit (like computed results).
 
         Returns:
-            A set of numbers: universe and grid sizes, the round sizes, the blend split, the start year and
-            the $10,000 of the growth-of-$10,000 figures.
+            A set of numbers: universe and grid sizes, the round sizes, the blend split, the rank weights
+            (50/30/20) and how many assets are held, the start year and the $10,000 of the growth-of-$10,000
+            figures.
             Strategy parameters (MA terms and lookbacks) are deliberately *not* here; see `params`.
         """
         blend = {round(self.blend_weight * 100), round((1 - self.blend_weight) * 100)}
-        return {*blend, len(self.universe), len(self.etfs), self.grid_size, self.grid_size + self.n_proposals,
+        held = {round(w * 100) for w in self.weights} | {len(self.weights)}
+        return {*blend, *held, len(self.universe), len(self.etfs), self.grid_size, self.grid_size + self.n_proposals,
                 self.top_n, self.n_proposals, int(self.start[:4]), 2, 100, 10_000}
 
     def params(self):

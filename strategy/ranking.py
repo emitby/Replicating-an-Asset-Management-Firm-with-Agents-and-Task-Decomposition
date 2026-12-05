@@ -1,19 +1,23 @@
-"""Monthly top-ETF rotation on a moving-average trend (the notebook's "Winning Strategy").
+"""Monthly top-3 rotation on a moving-average trend (the notebook's "Use 3 Assets" strategy).
 
-Ported from `download_prices_momentum.ipynb` (cells 7, 10, 12 and 15), with the same semantics:
+Ported from `top_n_strategy.ipynb` (cells 7, 10, 12, 15 and 17), with the same semantics:
 
 - **Monthly prices.** Daily adjusted closes are sampled at each month end (the last
   trading day of each calendar month). A month that is not over yet is excluded.
 - **Signal.** For each asset, the simple moving average (SMA) of its last MA_TERM
   month-end closes, the current one included.
 - **Ranking.** Each asset's score is its SMA now divided by its SMA LOOKBACK months
-  earlier, minus 1. The single highest score is the pick; on an exact tie the first
-  asset in the universe order wins (pandas ``idxmax``, as in the notebook).
+  earlier, minus 1. Assets are ranked by score, highest first; on an exact tie the
+  asset earlier in the universe order ranks higher (a stable sort, as in the notebook).
+- **Weights.** The top 3 assets get 50%, 30% and 20% (`RankingConfig.weights`).
+  ``weights=(1.0,)`` holds only the leader, the notebook's single-ETF "Winning Strategy".
 - **CASH.** A constant price of 1, so its SMA never moves and its score is always 0%.
   The strategy therefore holds cash exactly when every ETF's SMA has fallen over the
   lookback. Cash earns 0% (interest is ignored, as in the notebook).
-- **Holding.** The pick is bought at the month-end close and held to the next month-end
-  close. The engine emits that holding as *daily* returns, so the rest of the pipeline
+- **Holding.** The three positions are bought at the month-end close at their target
+  weights and held (as shares, so the weights drift with prices) to the next month-end
+  close, where they are reset. The month's return is exactly sum(weight x return), the
+  notebook's figure. The engine emits that holding as *daily* returns, so the rest of the pipeline
   (daily risk metrics, drawdowns, correlations) works unchanged; compounded over the
   month they equal the notebook's month-end-to-month-end return exactly. The pick made
   at the latest month end has no completed month yet, so it is reported as the current
@@ -23,7 +27,7 @@ Ported from `download_prices_momentum.ipynb` (cells 7, 10, 12 and 15), with the 
   day after the latest first pick in round 1 to the last completed month end. A round-2
   strategy that could not trade on all those dates is rejected.
 
-Two different settings can make the same pick every month (for example MA 7 / LB 9 and
+Two different settings can make the same ranking every month (for example MA 7 / LB 9 and
 MA 9 / LB 7). Their return streams are then identical, so `stream_key` identifies them
 and the top-N selection keeps one of each ("twins").
 
@@ -34,6 +38,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 from strategy.config import CASH, TRADING_DAYS, RankingConfig
@@ -92,11 +97,19 @@ def rule_text(cfg: RankingConfig):
     can't leave a stale description anywhere.
     """
     etfs = ", ".join(cfg.etfs)
+    n = len(cfg.weights)
+    if n == 1:
+        hold = "holds 100% in the single top-scored asset until the next month end"
+        cash = "the strategy holds cash (earning 0%) only when every ETF's moving average has fallen"
+    else:
+        split = "/".join(f"{w * 100:g}" for w in cfg.weights)
+        hold = (f"holds the {n} top-scored assets at {split}% (best first), bought at the month-end close and "
+                "reset to those weights at the next month end")
+        cash = ("CASH (earning 0%) is one of the held assets whenever it ranks in the top "
+                f"{n}, that is, when fewer than {n} ETFs have a rising moving average")
     return (f"At each month end, each of {len(cfg.etfs)} ETFs ({etfs}) and CASH is scored by the % change of its "
-            "MA_TERM-month simple moving average of month-end closes over the last LOOKBACK months. The strategy "
-            "holds 100% in the single top-scored asset until the next month end. CASH has a constant price, so its "
-            "score is always 0%: the strategy holds cash (earning 0%) only when every ETF's moving average has "
-            "fallen. No trading costs are modeled.")
+            f"MA_TERM-month simple moving average of month-end closes over the last LOOKBACK months. The strategy "
+            f"{hold}. CASH has a constant price, so its score is always 0%: {cash}. No trading costs are modeled.")
 
 
 def grid(cfg: RankingConfig):
@@ -151,50 +164,120 @@ def monthly_prices(px, universe):
     return monthly[list(universe)]
 
 
-def leaders(monthly, spec):
-    """The top-scored asset at each month end that has a full SMA and lookback history.
+def ranked(monthly, spec, n):
+    """The top-`n` assets at each month end that has a full SMA and lookback history, best first.
+
+    The sort is stable, so tied assets keep the universe order: the same tie-break as the notebook
+    (``idxmax`` for the leader, ``np.argsort(kind="stable")`` for the top 3).
 
     Args:
         monthly: output of `monthly_prices`.
         spec: the strategy.
+        n: how many ranks to return.
 
     Returns:
-        A Series of tickers indexed by month end (the notebook's TOP_ETF column).
+        A DataFrame indexed by month end; column k holds the (k+1)-th ranked ticker.
     """
     sma = monthly.rolling(spec.ma).mean()
     scores = (sma / sma.shift(spec.lookback) - 1).dropna()
-    return scores.idxmax(axis=1)
+    order = np.argsort(-scores.to_numpy(), axis=1, kind="stable")[:, :n]
+    return pd.DataFrame(scores.columns.to_numpy()[order], index=scores.index)
 
 
-def run_strategy(px, spec, universe=None):
+def leaders(monthly, spec):
+    """The top-scored asset at each month end (the notebook's TOP_ETF column): rank 1 of `ranked`."""
+    return ranked(monthly, spec, 1)[0]
+
+
+def allocation(picks, weights, universe):
+    """Target weights at each month end: weights[k] on the (k+1)-th ranked asset, 0 elsewhere.
+
+    Args:
+        picks: ranked tickers per month end (`ranked`, or the picks returned by `run_strategy`).
+        weights: weight of each rank, best first (e.g. 0.5, 0.3, 0.2).
+        universe: the columns of the result, in universe order.
+
+    Returns:
+        A DataFrame (month end x asset); each row sums to sum(weights).
+    """
+    cols = list(universe)
+    w = np.zeros((len(picks), len(cols)))
+    for k, wt in enumerate(weights):
+        w[np.arange(len(picks)), [cols.index(t) for t in picks[k]]] += wt
+    return pd.DataFrame(w, index=picks.index, columns=cols)
+
+
+def drift_returns(asset_rets, targets, end):
+    """Daily returns of a portfolio reset to target weights at given closes and left to drift in between.
+
+    At each trade close the portfolio is set to that row's weights; until the next trade it holds the
+    resulting number of shares, so each position grows with its own asset. Over one holding period the
+    return is therefore exactly sum(weight x asset return), the notebook's monthly figure; the daily
+    returns in between are those of the drifting sleeves.
+
+    Args:
+        asset_rets: daily simple returns (close to close) of every asset in `targets`' columns, indexed
+            by trading day; CASH included as a column.
+        targets: target weights, indexed by trade date (a trading day in `asset_rets`); one row per trade.
+        end: the last day to return (trades on or after it are never held).
+
+    Returns:
+        (returns, drifted): daily portfolio returns from the day after the first trade through `end`, and
+        the weights each trade replaced (the previous portfolio drifted to that close; zeros for the first
+        trade), which give the turnover of each rebalance.
+    """
+    days = asset_rets.index
+    R = asset_rets[targets.columns].to_numpy()
+    W = targets.to_numpy()
+    pos = days.get_indexer(targets.index)
+    stop = days.get_loc(end)
+    out = np.full(len(days), np.nan)
+    drifted = np.zeros_like(W)
+    for k, a in enumerate(pos):
+        if a >= stop:
+            break
+        b = min(pos[k + 1] if k + 1 < len(pos) else stop, stop)
+        growth = np.cumprod(1 + R[a + 1:b + 1], axis=0)       # each asset's growth since the trade close
+        value = growth @ W[k]                                  # portfolio value, 1 at the trade close
+        out[a + 1:b + 1] = value / np.concatenate([[1.0], value[:-1]]) - 1
+        if k + 1 < len(pos):
+            drifted[k + 1] = W[k] * growth[-1] / value[-1]
+    first = pos[0] + 1
+    return (pd.Series(out[first:stop + 1], index=days[first:stop + 1]),
+            pd.DataFrame(drifted, index=targets.index, columns=targets.columns))
+
+
+def run_strategy(px, spec, universe=None, weights=None):
     """Run one strategy over the full price history.
 
     Args:
         px: daily adjusted closes containing every ETF of the universe (no missing values).
         spec: the strategy to run.
         universe: ranked assets in tie-break order (default: `RankingConfig().universe`).
+        weights: weight of each rank, best first (default: `RankingConfig().weights`, 50/30/20 on the
+            top 3). ``(1.0,)`` holds only the leader, the notebook's "Winning Strategy".
 
     Returns:
         (daily returns, picks): picks is a DataFrame with one row per month end that has a
-        pick and column 0 = the pick (the last row is the current signal, not yet held).
+        ranking; column k is the (k+1)-th ranked asset (the last row is the current signal, not yet held).
 
     Raises:
-        RankingError: a non-positive MA term or lookback, or not enough history for one held month.
+        RankingError: a non-positive MA term or lookback, more ranks than assets, or not enough
+            history for one held month.
     """
     universe = RankingConfig().universe if universe is None else tuple(universe)
+    weights = tuple(RankingConfig().weights if weights is None else weights)
     if spec.ma < 1 or spec.lookback < 1:
         raise RankingError("The MA term and the lookback must be at least 1 month.")
-    lead = leaders(monthly_prices(px, universe), spec)
-    if len(lead) < 2:
+    if len(weights) > len(universe):
+        raise RankingError(f"Can't hold the top {len(weights)} of {len(universe)} assets.")
+    picks = ranked(monthly_prices(px, universe), spec, len(weights))
+    if len(picks) < 2:
         raise RankingError(f"{spec.id}: not enough history for the MA term and lookback.")
-    rets = []
-    for start, end, held in zip(lead.index[:-1], lead.index[1:], lead.iloc[:-1]):
-        days = px.loc[start:end].index[1:]
-        if held == CASH:
-            rets.append(pd.Series(0.0, index=days))
-        else:
-            rets.append(px.loc[start:end, held].pct_change().iloc[1:])
-    return pd.concat(rets), lead.to_frame(0)
+    rets = px[[t for t in universe if t != CASH]].pct_change()
+    rets[CASH] = 0.0                                            # cash earns nothing, as in the notebook
+    daily, _ = drift_returns(rets, allocation(picks, weights, universe), picks.index[-1])
+    return daily, picks
 
 
 def common_start(returns):
@@ -306,7 +389,7 @@ def citable_ids(scores, round1_ids, keys, pm, facts, n_top=20, n_bottom=5):
 
     Agents never see the full 225-row grid: they see the best `n_top` and worst `n_bottom` distinct
     round-1 strategies, the top 5, the proposals, the final line-up, and any strategy they asked
-    about with ``strategy_detail`` (recorded in ``facts["leader_share"]``). Restricting the numeric
+    about with ``strategy_detail`` (recorded in ``facts["asset_weight"]``). Restricting the numeric
     guardrail to these keeps it tight: indexing every grid cell's figures made about a quarter of
     invented one-decimal percentages match some real value by coincidence (measured 24.8% vs 6.8%).
 
@@ -315,7 +398,7 @@ def citable_ids(scores, round1_ids, keys, pm, facts, n_top=20, n_bottom=5):
         round1_ids: the round-1 grid ids present in `scores`.
         keys: id -> `stream_key`, so twins count once in the top/bottom lists.
         pm: the Portfolio Manager's decisions so far (top5, proposals, final).
-        facts: computed facts shown to agents (``leader_share`` keys are strategies shown in detail).
+        facts: computed facts shown to agents (``asset_weight`` keys are strategies shown in detail).
         n_top, n_bottom: how many distinct round-1 strategies agents are shown from each end.
 
     Returns:
@@ -325,7 +408,7 @@ def citable_ids(scores, round1_ids, keys, pm, facts, n_top=20, n_bottom=5):
     ids = set(distinct[:n_top]) | set(distinct[-n_bottom:]) | {"SPY", "QQQ"}
     ids |= {p["id"] for p in pm.get("top5", [])} | {p["id"] for p in pm.get("proposals", [])}
     ids |= set((pm.get("final") or {}).get("final", []))
-    ids |= set(facts.get("leader_share", {}))
+    ids |= set(facts.get("asset_weight", {}))
     return ids
 
 

@@ -6,7 +6,8 @@ exactly these roundings, or coarser ones, of the stored full-precision values.
 
 PCT_KEYS = {"total_return", "excess_vs_spy", "median_total_return", "cagr", "volatility", "max_drawdown",
             "hit_rate", "best_day", "worst_day", "up_capture", "down_capture", "added_total_return",
-            "removed_total_return", "blend_weight", "worst_year", "best_year", "compounded_return",
+            "removed_total_return", "blend_weight", "worst_year", "best_year", "compounded_return", "contribution",
+            "average_weight", "return_while_held",
             "spy_avg_return", "strategy_avg_return", "spy", "strategy", "return", "depth"}
 RATIO_KEYS = {"sharpe", "sortino", "calmar", "beta", "correlation", "corr_spy"}
 

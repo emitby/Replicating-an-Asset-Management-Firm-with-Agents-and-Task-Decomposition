@@ -1,3 +1,54 @@
+# Task 8: Rerun the project on the notebook's "Use 3 Assets" strategy (top 3 at 50/30/20)
+
+Request (2026-12-05): base the whole project on `top_n_strategy.ipynb`, block "Use 3 Assets" (cell 17). Put allocation
+charts in the PDFs, plus each asset's and strategy's total return, annualized volatility, drawdown and correlation.
+
+Rule (cell 17): monthly; rank SPY, QQQ, CASH, USO, GLD, TLT, IEF by the SMA(MA)/SMA shifted LB - 1 (stable sort, so
+ties go to the universe order); hold the top 3 at 50% / 30% / 20%, reset every month end. Grid MA 1-15 x LB 1-15 on
+the common periods. Notebook result: best MA1-LB8 442.2%; SPY 249.6%, QQQ 407.7% (113 months to 2026-10-30).
+
+Decisions:
+- Within a month the three positions drift (buy at the month-end close, hold the shares): the month's return is
+  exactly sum(weight x return), as in the notebook. Daily returns come from the drifting sleeves.
+- Engine generalized: `RankingConfig.weights` (default (0.5, 0.3, 0.2)); weights=(1,) is the previous strategy.
+- The new table uses the notebook's definitions (month-end returns: total, std x sqrt(12), drawdown from month-end
+  closes, correlation with SPY), labelled as such. The deck's other risk figures stay daily.
+- Out-of-sample costs: 10 bps x turnover (sum of |target - drifted weight| over ETF legs) at each monthly rebalance.
+
+Plan:
+- [x] 1. Engine (`ranking.py`): weighted top-N, drifting sleeves, allocation helper; notebook parity for cell 17
+       (and cell 15 with weights=(1,)); cross-check eval rewritten
+- [x] 2. Downstream: research/PM detail (average weights, top-3 changes, current top 3), analytics attribution
+       (average weight, return contribution), OOS engine (turnover costs), rule text, prompts, section rules,
+       governance, disclosures, pitchbook text
+- [x] 3. Allocation charts + the stats table: presentation (code pages), pitchbook (main section), OOS PDF
+- [x] 4. Tests and evals updated; full suite green; offline scripted run
+- [x] 5. Live run scored by the evals, OOS PDF, visual review of every new page, fixes
+- [x] 6. Docs, example PDFs and images, README
+
+## Review (Task 8)
+
+- **Parity.** On the real data the engine reproduces cell 17 exactly: 113 periods 2017-06-30 to 2026-10-30, best
+  MA1-LB8 at 442.2%, SPY 249.6%, QQQ 407.7%; every monthly return matches to 1e-15 (top 3) and so does cell 15
+  with weights=(1,). `monthly_stats` reproduces the notebook's table to the digit (MA1-LB8: 14.6% vol, -25.5% DD,
+  0.41 corr; USO 80.9%, 43.8%, -84.6%). The cross-check eval now ports cell 17.
+- **Live run** `20261205-131812-eval1`: 15/15 scorers, red-team 79/79, $1.28, 282 s. Final line-up MA1-LB8,
+  MA8-LB1, MA9-LB1, MA6-LB6, MA2-LB8 (the round-1 top 5; no proposal beat MA2-LB8's 376.0%).
+- **New pages.** Presentation p22 and pitchbook p4: "Allocation: ..." (stacked weights over time + the notebook's
+  return / volatility / drawdown / correlation table with each asset's average weight). OOS p5: test-period
+  allocations (train winner and a second strategy) + the same table over the 29 test months.
+- **Out of sample.** MA1-LB8 was the train winner and also the full-sample top, so the OOS PDF now handles
+  winner == reference (shows the train region pick instead of a duplicate). Test: 74.7% vs SPY 38.2% / QQQ 39.0%,
+  rank 3 of 225; rank correlation 0.35 (single-ETF version: 0.05). Realism cost 6.6 points (lag 5.3, costs 1.3 at
+  ~310% turnover a year).
+- **Visual review fixes:** wrapped table headers (the correlation header ran into the next column), the page title
+  uses the id rather than the long label, the OOS results table's role text and headers no longer overlap.
+- **Tests:** 189 passing (new: weighted month = sum(w x r), drift within the month, ranked/allocation, rule text,
+  cell 15 + 17 parity, turnover costs, a full switch = 200% turnover, monthly stats, contributions add up,
+  calendar months = holding months).
+
+---
+
 # Task 7: Out-of-sample test of the top strategy (80/20 split), new PDF "Out of Sample Testing"
 
 Request (2026-12-03): use the top strategy, split the data 80/20, run a realistic out-of-sample backtest, and put the

@@ -53,10 +53,10 @@ SLIDES = [
      "round1_heatmap"),
     ("pm_selection", "How the PM Chose", ["The top 5 by total return were kept."], "rounds_bars"),
     ("round2", "Round 2", ["The proposals changed the lookback and moving average."], None),
-    ("drivers", "Why It Worked", ["Holding QQQ, GLD and USO drove the return.",
-                                  "Its returns in SPY's worst months were mixed."], "holdings"),
+    ("drivers", "Why It Worked", ["Holding QQQ, GLD and USO drove the return; the allocation chart shows the weights.",
+                                  "Its returns in SPY's worst months were mixed."], "allocation"),
     ("risk", "Risks", ["Deeper drawdown than SPY.", "No trading costs.", "Selected with hindsight.",
-                       "Single-asset concentration, including oil."], "drawdowns_final"),
+                       "Concentration: only three holdings, including oil."], "drawdowns_final"),
     ("diversification", "A Diversifier for a Core Equity Holding",
      ["It rotates across asset classes for diversification.", "Low correlation; see the SPY blend.",
       "Selected with hindsight, and it lagged SPY in some years."], "correlation"),
@@ -127,7 +127,7 @@ def scripts(ctx):
             _tool_turn(tool_use("l1", "list_metrics"), tool_use("l2", "get_dialogue")),
             _tool_turn(*[tool_use(f"c{k}", "render_chart", kind=k) for k in
                          ("growth_final", "drawdowns_final", "round1_heatmap", "rounds_bars", "correlation",
-                          "holdings")]),
+                          "allocation")]),
             _tool_turn(*[tool_use(f"s{i}", "add_slide", section=sec, title=t, bullets=b, **({"chart": ch} if ch else {}))
                          for i, (sec, t, b, ch) in enumerate(SLIDES)]),
             _tool_turn(tool_use("b1", "build_deck")),

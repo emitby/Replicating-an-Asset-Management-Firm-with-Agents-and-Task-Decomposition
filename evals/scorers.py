@@ -432,7 +432,7 @@ def team_quality(run, threshold=1.0):
     return _score("team_quality", checks, threshold, validation_error=err)
 
 
-PITCH_MAIN_TITLES = ("The Top Strategy:", "Performance:", "The Team:", "Investment Process",
+PITCH_MAIN_TITLES = ("The Top Strategy:", "Performance:", "Allocation:", "The Team:", "Investment Process",
                      "Investment Process: Portfolio Manager and Analyst Dialogue", "Constructive Feedback",
                      "Harsh Feedback", "Token Counts and Costs per Tool", "Evals, Hooks, Harness and Guardrails",
                      "Compliance", "Disclosures")
@@ -460,10 +460,10 @@ def pitchbook_structure(run, threshold=1.0):
     main = pages[1:appendix_at] if appendix_at else []
     order = [next((i for i, p in enumerate(main) if p.lstrip().startswith(t)), None) for t in PITCH_MAIN_TITLES]
     appendix = pages[appendix_at + 1:] if appendix_at else []
-    # Every presentation page except the cover, the flowchart and the two feedback pages (used in the main
+    # Every presentation page except the cover, the flowchart, the two feedback pages and the allocation page (used in the main
     # section) must appear in the appendix, matched by its first words.
     reused = ("Agentic Capital Management Strategy Presentation", "The Agentic Workflow", "Constructive Feedback",
-              "Harsh Feedback")
+              "Harsh Feedback", "Allocation:")
     needed = [t for t in deck if not t.startswith(reused)]
     found = [t for t in needed if any(p.lstrip().startswith(t[:40]) for p in appendix)]
     last_main = main[-1] if main else ""

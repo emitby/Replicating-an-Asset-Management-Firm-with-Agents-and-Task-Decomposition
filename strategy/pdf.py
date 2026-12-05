@@ -32,14 +32,15 @@ from reportlab.pdfgen import canvas
 from reportlab.platypus import Frame, KeepInFrame, Paragraph, Table, TableStyle
 
 from strategy import governance
-from strategy.charts import ChartData, render
+from strategy.analytics import calendar_monthly, monthly_stats
+from strategy.charts import ChartData, allocation_frame, render
 from strategy.config import RankingConfig
 from strategy.paths import confine, read_json
 from strategy.ranking import rule_text
 from strategy.team import FICTIONAL_LABEL
 
 TITLE = "Agentic Capital Management Strategy Presentation"
-SUBTITLE = ("Monthly top-ETF rotation on moving-average trends: AI research, portfolio manager review "
+SUBTITLE = ("Monthly top-3 ETF rotation (50/30/20) on moving-average trends: AI research, portfolio manager review "
             "and results")
 AUTHOR = "Agentic Capital Management (AI multi-agent research pipeline)"
 
@@ -86,8 +87,9 @@ DISCLOSURES = [
     "understates those months when T-bill yields were positive.",
     "<b>Portfolio blends.</b> SPY + strategy blends are rebalanced daily to fixed weights, without costs; this is a "
     "simplification of how a real portfolio would be managed.",
-    "<b>Risk.</b> Investing involves risk, including loss of principal. The strategy holds a single asset at a "
-    "time, so one position's loss is the whole portfolio's loss; it can lag trend reversals by months and "
+    "<b>Risk.</b> Investing involves risk, including loss of principal. The strategy holds only three assets at a "
+    "time, half of the capital in the top-ranked one, so a single position's loss hits the portfolio hard; it can "
+    "lag trend reversals by months and "
     "underperform buy-and-hold for long periods. Oil (USO), gold (GLD) and Treasury (TLT, IEF) ETFs carry their own "
     "risks, including sharp losses; USO tracks oil futures and can diverge from spot oil prices.",
     "<b>Data.</b> Prices from Yahoo Finance via the yfinance library; not independently verified. The risk-free rate "
@@ -245,7 +247,8 @@ def build_from_run(run_dir, out_name="presentation.pdf"):
     """
     art = load_run(run_dir)
     data = art.chart_data()
-    charts = {kind: render(kind, art.run_dir / "charts", data) for kind in art.deck.get("charts", [])}
+    kinds = [*art.deck.get("charts", []), *(["allocation_wide"] if Deck.has_allocation(art) else [])]
+    charts = {kind: render(kind, art.run_dir / "charts", data) for kind in kinds}
     return Deck(art, charts).build(art.run_dir / out_name)
 
 
@@ -287,6 +290,7 @@ class Deck:
             ("table_rounds", {}),
             *self._slides("drivers"),
             *self._why_it_won_page(),
+            *self._allocation_page(),
             *self._slides("risk"),
             *self._slides("diversification"),
             ("team", {"members": team[:3], "heading": "Meet the Digital Investment Team (AI-generated, fictional)"}),
@@ -294,12 +298,27 @@ class Deck:
             ("disclosures", {}),
         ]
 
-    PERFORMANCE_PAGES = {"table_grid", "table_rounds", "meeting", "feedback", "decision_log", "why_it_won"}
+    PERFORMANCE_PAGES = {"table_grid", "table_rounds", "meeting", "feedback", "decision_log", "why_it_won",
+                         "allocation_stats"}
+
+    @staticmethod
+    def has_allocation(art):
+        """True when the run saved prices and each month's holdings as ranked lists (top-N runs).
+
+        Runs saved before the top-3 strategy stored one ticker per month; they rebuild without the pages
+        that need weights (the "why it won" and allocation pages).
+        """
+        held = art.analytics.get("held", {})
+        first = next(iter(next(iter(held.values()), {}).values()), None)
+        return art.prices is not None and "attribution" in art.analytics and isinstance(first, list)
 
     def _why_it_won_page(self):
-        """The "why it won" page entry, or nothing for runs saved before attribution or prices existed."""
-        ok = self.art.prices is not None and "attribution" in self.art.analytics and "held" in self.art.analytics
-        return [("why_it_won", {})] if ok else []
+        """The "why it won" page entry, or nothing for runs saved before attribution or ranked holdings existed."""
+        return [("why_it_won", {})] if self.has_allocation(self.art) else []
+
+    def _allocation_page(self):
+        """The allocation and statistics page entry, or nothing when its chart wasn't rendered."""
+        return [("allocation_stats", {})] if "allocation_wide" in self.charts else []
 
     DOC_TITLE = TITLE
 
@@ -786,25 +805,40 @@ class Deck:
     # Names for well-known market events, used only when a computed month matches one exactly.
     EVENT_NAMES = {"2020-02": "the Covid crash", "2020-03": "the Covid crash"}
 
-    def _held_in_year(self, sid, year):
-        """(most-held asset, its months, months held) for strategy `sid` in calendar `year`.
+    @property
+    def weights(self):
+        """Weight of each rank, best first, as the run saved it (analytics) or as configured."""
+        return tuple(self.art.analytics.get("weights", self.cfg.weights))
 
-        `analytics["held"]` maps each pick date (a month end) to the asset bought there. That asset is
-        held through the *following* month, so a pick is counted in the year of the month after it.
+    def _held_in_year(self, sid, year):
+        """(largest holding, months it was held, months in the year) for strategy `sid` in calendar `year`.
+
+        `analytics["held"]` maps each rebalance date (a month end) to the assets bought there, best rank
+        first. They are held through the *following* month, so a rebalance counts in the year of the month
+        after it. The largest holding is the asset with the most weight summed over the year's months.
         """
         held = self.art.analytics["held"][sid]
         in_year = [a for d, a in held.items() if (pd.Timestamp(d) + pd.offsets.MonthBegin(1)).year == int(year)]
         if not in_year:
             return None, 0, 0
-        top = max(dict.fromkeys(in_year), key=in_year.count)     # ties: the first asset held that year
-        return top, in_year.count(top), len(in_year)
+        weight = {}
+        for assets in in_year:
+            for a, w in zip(assets, self.weights):
+                weight[a] = weight.get(a, 0) + w
+        top = max(weight, key=weight.get)                       # ties: the first asset met that year
+        return top, sum(top in a for a in in_year), len(in_year)
+
+    def _split(self):
+        """The rank weights as text, e.g. "50/30/20"."""
+        return "/".join(f"{w * 100:g}" for w in self.weights)
 
     def _why_it_won_points(self):
         """The three positives behind the top strategy's lead over SPY and QQQ, all computed from saved analytics.
 
-        1. The asset that compounded the most while held (QQQ in the example run): months held and return.
-        2. QQQ's worst calendar year: what the strategy mostly held and how it did against QQQ and SPY.
-        3. Other rallies: the strategy's best remaining calendar year and what it held, plus SPY's single
+        1. The asset that contributed the most (weight x return, summed over months): months held, average
+           weight, months as the top-ranked holding, and its return over the months held.
+        2. QQQ's worst calendar year: the strategy's largest holding that year and how it did against QQQ and SPY.
+        3. Other rallies: the strategy's best remaining calendar year and its largest holding, plus SPY's single
            worst month and what the strategy held then (when it gained in that month).
 
         Returns:
@@ -816,28 +850,33 @@ class Deck:
         years = an["calendar_years"]
         num_year = lambda y: f"{y}{' YTD' if str(y) == str(max(years)) else ''}"
 
-        lead, info = max(att["by_asset"].items(), key=lambda kv: kv[1]["compounded_return"])
+        lead, info = max(att["by_asset"].items(), key=lambda kv: kv[1]["contribution"])
+        months = round(info["months"] / info["share_of_months"]) if info["share_of_months"] else 0
         p1 = (f"It owned {lead} while {lead} trended",
-              f"{sid} made <b>{pct(info['compounded_return'])}</b> over the {info['months']} months it held {lead} "
-              f"({pct(info['share_of_months'], 0)} of all months).")
+              f"{lead} was the biggest contributor: held in {info['months']} of {months} months at an average weight "
+              f"of {pct(info['average_weight'], 0)} (the top-ranked, {pct(self.weights[0], 0)} holding in "
+              f"{info['months_as_top']}), it rose <b>{pct(info['return_while_held'])}</b> over the months held.")
 
         bear = min(years, key=lambda y: years[y]["QQQ"])
         asset, n, total = self._held_in_year(sid, bear)
         q, s, strat = years[bear]["QQQ"], years[bear]["SPY"], years[bear][sid]
         verb = lambda v: f"fell {pct(-v)}" if v < 0 else f"returned {pct(v)}"
         p2 = ("It got out when stocks stopped trending",
-              f"In {num_year(bear)}, QQQ's worst year here, it held {asset} for {n} of {total} months and "
-              f"{'gained' if strat >= 0 else 'returned'} <b>{pct(strat)}</b> while QQQ {verb(q)} and SPY {verb(s)}.")
+              f"In {num_year(bear)}, QQQ's worst year here, its largest holding was {asset} (held {n} of {total} "
+              f"months) and it {'gained' if strat >= 0 else 'returned'} <b>{pct(strat)}</b> while QQQ {verb(q)} and "
+              f"SPY {verb(s)}.")
 
         best = max((y for y in years if y != bear), key=lambda y: years[y][sid])
         asset_b, n_b, total_b = self._held_in_year(sid, best)
         text = (f"{asset_b} in {num_year(best)}: <b>{pct(years[best][sid])}</b>, against {pct(years[best]['SPY'])} "
-                f"for SPY and {pct(years[best]['QQQ'])} for QQQ ({asset_b} held {n_b} of {total_b} months).")
+                f"for SPY and {pct(years[best]['QQQ'])} for QQQ ({asset_b} its largest holding, held {n_b} of "
+                f"{total_b} months).")
         worst = min(att["spy_worst_months"]["detail"], key=lambda d: d["spy"])
         if worst["strategy"] > 0:
             event = self.EVENT_NAMES.get(worst["month"])
             text += (f" In SPY's worst month, {worst['month']}{f' ({event})' if event else ''}, it held "
-                     f"{worst['held']} and gained <b>{pct(worst['strategy'])}</b> while SPY fell {pct(-worst['spy'])}.")
+                     f"{worst['held']} ({self._split()}) and gained <b>{pct(worst['strategy'])}</b> while SPY fell "
+                     f"{pct(-worst['spy'])}.")
         p3 = ("It caught other rallies", text)
         return sid, [p1, p2, p3]
 
@@ -918,6 +957,60 @@ class Deck:
             "positive, orange = negative, darker = stronger. CASH has a constant price, so its correlation is undefined "
             f"(n/a). Bold rows: the final line-up; the rows below the rule are the ETFs themselves, for comparison. Positives above are for {_safe(self._label(sid))}, the top "
             "strategy, computed from this run's attribution and calendar-year results. No trading costs.", "small")])
+
+    def _stats(self):
+        """The notebook-style statistics on monthly returns: final strategies first, then each asset.
+
+        Returns:
+            (stats DataFrame from `analytics.monthly_stats`, the monthly returns it was computed from).
+        """
+        final = self.art.pm["final"]["final"]
+        monthly = calendar_monthly(self.art.returns, self.art.prices, final, self.cfg.universe)
+        return monthly_stats(monthly), monthly
+
+    def _draw_allocation_stats(self, c):
+        """The top strategy's allocation over time, and the notebook's return / volatility / drawdown / correlation table.
+
+        Top: a stacked area of the top strategy's weight in each asset, month by month (50/30/20 on the top 3).
+        Bottom: total return, annualized volatility, biggest drawdown and correlation with SPY for the final
+        line-up and for each asset of the universe held on its own, over the same months, with each asset's
+        average weight in the top strategy.
+        """
+        final = self.art.pm["final"]["final"]
+        sid = final[0]
+        n = len(self.weights)
+        self._header(c, f"Allocation: How {sid} Splits Capital {self._split()} Across the Top {n}, and "
+                        "Each Holding's Return, Volatility, Drawdown and Correlation")
+        full_w = PAGE_W - 1.2 * inch
+        top, chart_h = PAGE_H - 1.25 * inch, 3.05 * inch
+        c.drawImage(str(self.charts["allocation_wide"]), 0.6 * inch, top - chart_h, width=full_w, height=chart_h,
+                    preserveAspectRatio=True, anchor="w")
+        stats, monthly = self._stats()
+        avg = allocation_frame(self.art.analytics["held"][sid], self.weights, self.cfg.universe).mean()
+        head = ["Over the same months", "Total return", "Annualized\nvolatility", "Biggest\ndrawdown",
+                "Correlation\nwith SPY", f"Average weight\nin {sid}"]
+        data, bold = [head], [1]
+        for i in stats.index:
+            row = stats.loc[i]
+            label = (f"{self._label(i)} (final)" if i in final else
+                     "CASH (0%, constant)" if i == "CASH" else f"{i} buy & hold")
+            data.append([label, pct(row["total_return"]), pct(row["volatility"]), pct(row["max_drawdown"]),
+                         num(row["corr_spy"]), "" if i in final else pct(avg.get(i, 0.0), 0)])
+        widths = [3.1 * inch] + [(full_w - 3.1 * inch) / 5] * 5
+        t = self._table(data, widths, font=8.0, pad=1.7, bold_rows=bold)
+        t.setStyle(TableStyle([("LINEABOVE", (0, len(final) + 1), (-1, len(final) + 1), 1.2, NAVY)]))
+        y = top - chart_h - 0.12 * inch
+        tw, th = t.wrapOn(c, PAGE_W, PAGE_H)
+        t.drawOn(c, 0.6 * inch, y - th)
+        y -= th + 0.06 * inch
+        self._flow(c, 0.6 * inch, 0.62 * inch, full_w, max(y - 0.62 * inch, 0.25 * inch), [_p(
+            f"{len(monthly)} holding months, {monthly.index[0].strftime('%Y-%m')} to {monthly.index[-1].strftime('%Y-%m')} "
+            "(month-end closes), with the research notebook's definitions: total return compounds the monthly returns; "
+            "annualized volatility = standard deviation of monthly returns x &radic;12; biggest drawdown = the lowest "
+            "month-end value against its previous high (or the start); correlation of monthly returns with SPY (n/a "
+            "for CASH, a constant). Daily-return metrics elsewhere in this deck differ slightly. Weights are set at "
+            "each month end and drift with prices within the month. Hypothetical backtest; no trading costs.",
+            "small")])
 
     def _draw_team(self, c, members, heading):
         """Three fictional team member cards, each stamped with the fictional label."""

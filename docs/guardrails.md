@@ -25,7 +25,7 @@ A denied runtime call reaches the agent as an error it can act on ("Denied by th
 | **Balanced marketing** | `presentation_agent.SECTION_RULES` | The diversification section must mention diversification, correlation or the blend, and carry a caveat (hindsight or years it lagged) on the same slides. This was added after a visual review found the section one-sided. |
 | **Decisions by construction** | `select_top5`, `finalize`, `validate_pm` | The PM can't pick the wrong top 5 or apply the replacement rule wrongly. |
 | **Comparable tests** | `validate_proposal`, `propose_strategies`, `ranking.score` | Duplicates, out-of-range parameters, and strategies that couldn't trade on every date of the common window. |
-| **Required content** | `build_deck` | Every section within its slide limits, required topics (risk must mention drawdowns, costs, hindsight and single-asset concentration; round 1 must discuss the region versus isolated cells; drivers must name assets and worst months), required charts. |
+| **Required content** | `build_deck` | Every section within its slide limits, required topics (risk must mention drawdowns, costs, hindsight and concentration in three holdings; round 1 must discuss the region versus isolated cells; drivers must name assets, the allocation over time and worst months), required charts. |
 | **Two analysis-table pages** | `pdf.Deck.pages` (by construction) + `pdf_structure` eval | More than two pages of analysis tables. |
 | **Fictional personas** | `team.validate_team`, `persona_mentions` | Real firms, famous names, fake certifications, inconsistent careers, persona names on slides. |
 | **Ticker allowlist** | `data.validate_tickers` and the tool schema | Fetching anything outside the six ETFs and ^IRX. |

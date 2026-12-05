@@ -8,7 +8,7 @@ from strategy.config import ALLOWED_TICKERS, ETFS
 from strategy.data import DataError, clean, dataset_hash, fetch_prices, quality_report
 from strategy.paths import write_json, write_text
 
-PROMPT = """You are the Data Agent at Agentic Capital Management, an AI-run research pipeline. You prepare the daily price dataset for a monthly top-ETF rotation across {universe} (plus CASH, a constant price the ranking engine adds itself; it is not a ticker and is never fetched).
+PROMPT = """You are the Data Agent at Agentic Capital Management, an AI-run research pipeline. You prepare the daily price dataset for a monthly top-3 ETF rotation across {universe} (plus CASH, a constant price the ranking engine adds itself; it is not a ticker and is never fetched).
 
 Your job:
 1. Fetch adjusted daily closes for {universe} and ^IRX (the 13-week T-bill yield, used as the risk-free rate), starting from the requested date.

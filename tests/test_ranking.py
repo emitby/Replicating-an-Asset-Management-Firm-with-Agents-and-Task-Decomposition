@@ -1,4 +1,4 @@
-"""Tests for the monthly top-ETF rotation engine (strategy.ranking)."""
+"""Tests for the monthly top-3 rotation engine (strategy.ranking)."""
 
 import numpy as np
 import pandas as pd
@@ -6,9 +6,9 @@ import pytest
 
 from evals.crosscheck_ranking import crosscheck, notebook_monthly_returns
 from strategy.config import CASH, RankingConfig
-from strategy.ranking import (RankingError, StrategySpec, apply_replacement, common_start, daily_rf, grid, leaders,
-                              month_ends, monthly_prices, run_strategy, score, stream_key, top_n, top_n_with_twins,
-                              validate_proposal)
+from strategy.ranking import (RankingError, StrategySpec, allocation, apply_replacement, common_start, daily_rf,
+                              drift_returns, grid, leaders, month_ends, monthly_prices, ranked, rule_text, run_strategy,
+                              score, stream_key, top_n, top_n_with_twins, validate_proposal)
 
 CFG = RankingConfig()
 
@@ -80,19 +80,57 @@ def test_sma_and_lookback_are_in_months():
     assert leaders(m, StrategySpec(1, 1)).iloc[-1] == "QQQ"
 
 
-def test_holds_the_leader_from_close_to_close(px):
+def _asset_return(px, asset, start, nxt):
+    """Close-to-close return of one asset over a holding month (CASH earns 0%)."""
+    return 0.0 if asset == CASH else px.at[nxt, asset] / px.at[start, asset] - 1
+
+
+def test_holds_the_top_3_at_50_30_20_from_close_to_close(px):
+    """A month's return is exactly sum(weight x asset return): the notebook's cell 17 figure."""
     rets, picks = run_strategy(px, StrategySpec(7, 9), CFG.universe)
+    assert list(picks.columns) == [0, 1, 2]
+    for i in (3, 10, 40):
+        start, nxt = picks.index[i], picks.index[i + 1]
+        month = rets[(rets.index > start) & (rets.index <= nxt)]
+        expected = sum(w * _asset_return(px, picks.loc[start, k], start, nxt) for k, w in enumerate(CFG.weights))
+        assert (1 + month).prod() - 1 == pytest.approx(expected)
+
+
+def test_holds_the_leader_with_one_weight(px):
+    """weights=(1,) is the notebook's single-ETF strategy."""
+    rets, picks = run_strategy(px, StrategySpec(7, 9), CFG.universe, weights=(1.0,))
     for i in (3, 10):
         start, nxt = picks.index[i], picks.index[i + 1]
-        held = picks.loc[start, 0]
         month = rets[(rets.index > start) & (rets.index <= nxt)]
-        expected = 0.0 if held == CASH else px.at[nxt, held] / px.at[start, held] - 1
-        assert (1 + month).prod() - 1 == pytest.approx(expected)
+        assert (1 + month).prod() - 1 == pytest.approx(_asset_return(px, picks.loc[start, 0], start, nxt))
+
+
+def test_weights_drift_within_the_month():
+    """Positions are held as shares: a sleeve that doubles carries twice the weight the next day."""
+    days = pd.date_range("2024-01-01", periods=3, freq="D")
+    rets = pd.DataFrame({"A": [0.0, 1.0, 0.0], "B": [0.0, 0.0, 0.5]}, index=days)
+    targets = pd.DataFrame({"A": [0.5], "B": [0.5]}, index=days[:1])
+    daily, _ = drift_returns(rets, targets, days[-1])
+    assert daily.iloc[0] == pytest.approx(0.5)               # 0.5 x 100%
+    assert daily.iloc[1] == pytest.approx(0.5 / 1.5 * 0.5)   # B is now a third of the portfolio
+
+
+def test_ranked_and_allocation():
+    m = _monthly(SPY=[1, 1.3], QQQ=[1, 1.1], USO=[1, 1.2], GLD=[1, 0.9])
+    order = ranked(m, StrategySpec(1, 1), 3).iloc[-1].tolist()
+    assert order == ["SPY", "USO", "QQQ"]
+    alloc = allocation(ranked(m, StrategySpec(1, 1), 3), (0.5, 0.3, 0.2), CFG.universe).iloc[-1]
+    assert alloc["SPY"] == 0.5 and alloc["USO"] == 0.3 and alloc["QQQ"] == 0.2 and alloc.sum() == pytest.approx(1)
+
+
+def test_rule_text_describes_the_weights():
+    assert "50/30/20%" in rule_text(CFG)
+    assert "single top-scored asset" in rule_text(RankingConfig(weights=(1.0,)))
 
 
 def test_cash_months_earn_zero(px):
     for spec in grid(CFG):
-        rets, picks = run_strategy(px, spec, CFG.universe)
+        rets, picks = run_strategy(px, spec, CFG.universe, weights=(1.0,))
         cash = picks.index[:-1][picks[0].iloc[:-1] == CASH]
         if len(cash):
             start = cash[0]
@@ -125,12 +163,14 @@ def test_invalid_specs_raise(px):
         run_strategy(px.iloc[:400], StrategySpec(15, 15), CFG.universe)
 
 
+@pytest.mark.parametrize("weights", [(0.5, 0.3, 0.2), (1.0,)])
 @pytest.mark.parametrize("sid", ["MA1-LB1", "MA7-LB9", "MA15-LB15", "MA3-LB12"])
-def test_matches_the_notebook_implementation(px, sid):
-    ours, _ = run_strategy(px, StrategySpec.from_id(sid), CFG.universe)
+def test_matches_the_notebook_implementation(px, sid, weights):
+    """Cell 17 (top 3 at 50/30/20) and cell 15 (the leader only), month by month."""
+    ours, _ = run_strategy(px, StrategySpec.from_id(sid), CFG.universe, weights)
     spec = StrategySpec.from_id(sid)
     now = px.index[-1] + pd.Timedelta(days=1)
-    ref = notebook_monthly_returns(px, CFG.universe, spec.ma, spec.lookback, now)
+    ref = notebook_monthly_returns(px, CFG.universe, spec.ma, spec.lookback, now, weights)
     ends = month_ends(px)
     opened = ends[np.searchsorted(ends, ours.index, side="left") - 1]
     monthly = (1 + ours).groupby(opened).prod() - 1

@@ -82,7 +82,8 @@ PITCH_DISCLOSURES = [
     "writing the commentary, was performed by AI agents. No human investment professional reviewed or approved it.",
     "<b>Zero risk management is applied.</b> The strategy has no position limits, no stop-losses, no volatility "
     "targeting, no liquidity or capacity analysis, no trading costs, taxes or fees, and no human oversight. The "
-    "strategy holds 100% of capital in a single ETF (or in cash) at a time.",
+    "strategy holds only three assets at a time (50/30/20 of capital, cash among them when it ranks in the top "
+    "three).",
     "<b>Past results are no guarantee of future performance.</b> All results are hypothetical, backtested and "
     "in-sample: the strategy was selected because it did best among {tested} combinations tested on the same "
     "historical period ({window}), so its results benefit from hindsight and overstate what could have been "
@@ -108,7 +109,8 @@ def build_pitchbook_from_run(run_dir, out_name="pitchbook.pdf"):
     """
     art = load_run(run_dir)
     data = art.chart_data()
-    kinds = sorted({*art.deck.get("charts", []), "pitch_performance"})
+    kinds = sorted({*art.deck.get("charts", []), "pitch_performance",
+                    *(["allocation_wide"] if Deck.has_allocation(art) else [])})
     charts = {kind: render(kind, art.run_dir / "charts", data) for kind in kinds}
     if art.manifest.get("cost_by_tool"):
         charts["tool_costs"] = render_tool_costs(art.run_dir / "charts", art.manifest["cost_by_tool"])
@@ -126,7 +128,8 @@ class Pitchbook(Deck):
     def main(self):
         """The main section's pages, in order."""
         feedback = [("feedback", {"kind": k}) for k in FEEDBACK_PAGES if k in self.art.pm.get("feedback", {})]
-        return [("pitch_cover", {}), ("pitch_summary", {}), ("pitch_performance", {}), ("pitch_team", {}),
+        return [("pitch_cover", {}), ("pitch_summary", {}), ("pitch_performance", {}), *self._allocation_page(),
+                ("pitch_team", {}),
                 ("flowchart", {"title": "Investment Process"}), ("pitch_dialogue", {}), *feedback,
                 ("pitch_costs", {}), ("pitch_governance", {}), ("pitch_compliance", {}), ("pitch_disclosures", {})]
 
@@ -241,22 +244,23 @@ class Pitchbook(Deck):
         blend, spy_fit = fit["blends"][sid], fit["spy"]
         corr = fit["correlation"][sid]
         w = round(fit["blend_weight"] * 100)
-        led = self.art.research.get("facts", {}).get("leader_share", {}).get(sid, {})
-        led_text = (", ".join(f"{t} {v * 100:.0f}%" for t, v in sorted(led.items(), key=lambda kv: -kv[1])[:4])
+        led = self.art.research.get("facts", {}).get("asset_weight", {}).get(sid, {})
+        led_text = (", ".join(f"{t} {v * 100:.0f}%" for t, v in sorted(led.items(), key=lambda kv: -kv[1])[:5])
                     if led else "")
         self._header(c, f"The Top Strategy: {self._label(sid)}")
         items = [
             f"<b>What it is.</b> At each month end, rank six ETFs (US large caps, the Nasdaq-100, long and "
             f"intermediate Treasuries, gold and oil) and cash by the % change of their {spec['ma']}-month moving "
-            f"average over the last {spec['lookback']} months, and hold the leader for the month (cash only when "
-            "every ETF's average is falling).",
+            f"average over the last {spec['lookback']} months, and hold the top {len(self.weights)} for the month at "
+            f"{self._split()}, best first (cash is one of them only when fewer than {len(self.weights)} ETFs have a "
+            "rising average).",
             f"<b>Returns.</b> {pct(s['total_return'])} total return ({pct(s['cagr'])} a year) against "
             f"{pct(sc.at['SPY', 'total_return'])} for SPY and {pct(sc.at['QQQ', 'total_return'])} for QQQ, "
             f"{self.window}.",
             f"<b>Correlation profile.</b> A correlation with SPY of {num(corr['SPY'])}, versus {num(sc.at['QQQ', 'corr_spy'])} "
             f"for QQQ; correlation with TLT of {num(corr['TLT'])} and with GLD of {num(corr['GLD'])}.",
             "<b>Macro.</b> It rotates across a macro basket of stocks, bonds, gold, oil and cash, following whichever "
-            "asset class is trending" + (f"; months held: {led_text}." if led_text else "."),
+            "asset classes are trending" + (f"; average weights: {led_text}." if led_text else "."),
             f"<b>Diversification.</b> As a {w}% sleeve next to SPY: {pct(blend['cagr'])} a year vs {pct(spy_fit['cagr'])}, "
             f"volatility {pct(blend['volatility'])} vs {pct(spy_fit['volatility'])}, max drawdown "
             f"{pct(blend['max_drawdown'])} vs {pct(spy_fit['max_drawdown'])}.",

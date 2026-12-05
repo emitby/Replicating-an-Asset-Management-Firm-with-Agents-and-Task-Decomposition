@@ -78,7 +78,7 @@ def test_research_round1_tools(round1_ctx):
                                              for s in grid(cfg)})
     detail = tool(ctx, research_agent, "strategy_detail", 1)(id="MA7-LB9")
     assert set(detail["share_of_months_each_asset_held"]) <= set(cfg.universe)
-    assert "MA7-LB9" in ctx.facts["leader_share"]
+    assert "MA7-LB9" in ctx.facts["asset_weight"]
     robust = ctx.facts["robustness"]["strategies"]
     assert len(robust) == 5 and all(r["within_1"]["cells"] >= 3 for r in robust.values())
 
@@ -87,7 +87,7 @@ def test_only_strategies_shown_to_agents_are_citable(round1_ctx):
     """A real figure of a grid cell no agent was shown is rejected (the guardrail stays tight with 225 cells)."""
     ctx = round1_ctx
     shown = set(top_n(ctx.scores, 20, ctx.research[1]["ids"], views.stream_keys(ctx)))
-    hidden = [i for i in ctx.research[1]["ids"] if i not in shown and i not in ctx.facts.get("leader_share", {})]
+    hidden = [i for i in ctx.research[1]["ids"] if i not in shown and i not in ctx.facts.get("asset_weight", {})]
     index = ctx.number_index()
     visible = ctx.scores.loc[sorted(shown)[0], "total_return"] * 100
     assert index.matches(round(visible, 1), 1)
@@ -119,7 +119,7 @@ def test_research_round2_only_runs_pm_proposals(round1_ctx):
     with pytest.raises(ToolError, match="not one of"):
         run(ma=3, lookback=17)
     out = run(ma=16, lookback=3)
-    assert out["id"] == "MA16-LB3" and "beats_weakest_top" in out and "same_picks_as" in out
+    assert out["id"] == "MA16-LB3" and "beats_weakest_top" in out and "same_holdings_as" in out
     with pytest.raises(ToolError, match="Run every proposal"):
         tool(ctx, research_agent, "save_research", 2)(round=2, message_to_pm="x",
                                                        findings=["Pro: a.", "Pro: b.", "Con: c.", "Con: d."])
@@ -192,7 +192,7 @@ def test_feedback_rules(offline_run):
         write(constructive=good["constructive"][:3], harsh=good["harsh"])
     with pytest.raises(ToolError, match="not found"):
         write(constructive=good["constructive"], harsh=[*good["harsh"][:-1],
-                                                        {"speaker": "Research Agent", "text": "We lost 99.9% of it."}])
+                                                        {"speaker": "Research Agent", "text": "We lost 99.97% of it."}])
     write(constructive=good["constructive"], harsh=good["harsh"])
 
 

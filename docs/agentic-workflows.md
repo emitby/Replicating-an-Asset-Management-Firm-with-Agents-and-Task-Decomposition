@@ -17,21 +17,19 @@ An asset manager's research process becomes a sequence of agents, each with one 
 
 ## The back-and-forth, in one real run
 
-From run `20261203-091227`:
+From run `20261205-131812-eval1` (the 50/30/20 top-3 strategy):
 
-1. **Research → PM.** After running all 225 settings (186 distinct return streams), the Research Agent reported:
-   - the top cell, MA7-LB9 (twin of MA9-LB7), returned 586.3% against 249.6% for SPY and 407.7% for QQQ;
-   - strength is regional: all 24 cells within 2 steps of MA7-LB9 beat SPY (mean 446.9%, min 317.9%);
-   - drawdowns were deeper than buy & hold (−42.2% to −43.3% vs −33.7% for SPY);
-   - the top cell is partly luck: it ranked 3 of 225 in the first half but 56 in the second;
-   - short-MA cells are fragile (MA1-LB8's neighbours fall to 110.7%).
-2. **PM → Research.** The PM selected the top 5 distinct strategies by total return, with twins counted once; code confirmed the set. For each pick it wrote a rationale, a pro and a con. It then proposed 5 settings **beyond the 15 × 15 grid** to test whether the strong region continues: MA9-LB16, MA7-LB18, MA16-LB8, MA18-LB6 and MA1-LB16.
-3. **Research → PM.** None held up. The best, MA16-LB8, returned 338.8%, and two proposals trailed SPY. Returns fell as soon as either parameter passed 15 months, which marks the edge of the plateau.
+1. **Research → PM.** After running all 225 settings (219 distinct return streams), the Research Agent reported:
+   - the top cell, MA1-LB8, returned 442.2% against 249.6% for SPY and 407.7% for QQQ, with a shallower max drawdown than SPY (−29.9% vs −33.7%), and ranked 1 of 225 in the first half and 2 in the second;
+   - strength is broad: 67.6% of the grid beat SPY, and all of MA6-LB6's neighbours within one step beat SPY too;
+   - only 2 of 225 settings beat QQQ, so the edge over QQQ belongs to the very top cells;
+   - the edge over SPY faded: 81.3% of the grid beat SPY in the first half, 35.1% in the second;
+   - holdings lean on QQQ, SPY and GLD, and CASH averages only a 3% weight.
+2. **PM → Research.** The PM selected the top 5 distinct strategies by total return; code confirmed the set. For each pick it wrote a rationale, a pro and a con. It then proposed 5 settings **beyond the 15 × 15 grid**, each stretching a strong row or column: MA1-LB16, MA16-LB1, MA2-LB16, MA16-LB2 and MA6-LB18.
+3. **Research → PM.** None held up. The best, MA2-LB16, returned 278.6%, and three proposals trailed SPY. Stretching the strong edges to longer settings lowered returns every time.
 4. **PM's final call.**
-   - Code applied the rule: no proposal beat the weakest finalist (MA6-LB6, 548.1%), so the round-1 top 5 stood.
-   - The PM explained each keep with its pro and con, including that MA8-LB8 holds almost the same assets as MA7-LB9 and adds little diversification.
-
-All four live runs (the example and three eval trials) ended with the same final line-up. The PMs' proposals differed, but all went beyond 15 months and none beat the bar.
+   - Code applied the rule: no proposal beat the weakest finalist (MA2-LB8, 376.0%), so the round-1 top 5 stood.
+   - The PM explained each keep with its pro and con, including that MA8-LB1 has almost the same asset mix as MA1-LB8.
 
 ## Why the hand-offs are reliable
 
@@ -39,7 +37,7 @@ All four live runs (the example and three eval trials) ended with the same final
 - **Decisions with right answers are made in code.** The ranking and the replacement rule can't be argued with; the PM explains them.
 - **Agents can't invent numbers.** Every sentence is checked against the computed results when it is saved, and again before the PDF is built.
 - **Errors are recoverable.** A rejected call returns the reason, and the agent fixes it and resubmits. In the example run:
-  - `write_feedback` was rejected once, and so were `save_analytics` and `build_deck`;
+  - `save_research` was rejected twice and `finalize` once;
   - every rejection was corrected on the next turn.
 
   In earlier runs, `propose_strategies` was rejected for settings that couldn't trade from the window start, and `save_research` for numbers the agent had computed itself.

@@ -54,7 +54,7 @@ def build(ctx, round_):
         ctx.record("run_grid")
         results = {}
         for spec in grid(cfg):
-            rets, picks = run_strategy(px(), spec, cfg.universe)
+            rets, picks = run_strategy(px(), spec, cfg.universe, cfg.weights)
             results[spec.id] = (spec, rets)
             ctx.picks[spec.id] = picks
         ctx.window_start = common_start({sid: r for sid, (_, r) in results.items()})
@@ -90,16 +90,8 @@ def build(ctx, round_):
             raise ToolError(f"Unknown strategy {id!r}. Use an id from run_grid or run_strategy.")
         ctx.record("strategy_detail", id=id)
         if id not in ctx.picks:
-            ctx.picks[id] = run_strategy(px(), ctx.specs[id], cfg.universe)[1]
-        picks = views.scored_picks(ctx.picks[id], ctx.window_start)
-        led = picks[0].value_counts(normalize=True)
-        ctx.facts.setdefault("leader_share", {})[id] = {t: float(v) for t, v in led.items()}
-        current = ctx.picks[id]
-        return {**views.row(ctx, id), "months_held": len(picks),
-                "share_of_months_each_asset_held": {t: f"{v * 100:.1f}%" for t, v in led.items()},
-                "switches": int((picks[0] != picks[0].shift()).iloc[1:].sum()),
-                "last_3_held": {str(d.date()): r[0] for d, r in picks.tail(3).iterrows()},
-                "current_signal": {str(current.index[-1].date()): current.iloc[-1, 0]}}
+            ctx.picks[id] = run_strategy(px(), ctx.specs[id], cfg.universe, cfg.weights)[1]
+        return {**views.row(ctx, id), **views.holding_detail(ctx, id)}
 
     def get_proposals():
         if round_ != 2:
@@ -121,7 +113,7 @@ def build(ctx, round_):
         if spec.id not in proposed:
             raise ToolError(f"{spec.id} is not one of the Portfolio Manager's proposals: {sorted(proposed)}.")
         try:
-            rets, picks = run_strategy(px(), spec, cfg.universe)
+            rets, picks = run_strategy(px(), spec, cfg.universe, cfg.weights)
             views.add_returns(ctx, {spec.id: (spec, rets)})
         except RankingError as exc:
             raise ToolError(str(exc)) from None
@@ -132,7 +124,7 @@ def build(ctx, round_):
         twins = sorted(i for i, k in keys.items() if k == keys[spec.id] and i != spec.id)
         return {**views.row(ctx, spec.id), "round1_weakest_top": views.row(ctx, weakest),
                 "beats_weakest_top": bool(ctx.scores.at[spec.id, "total_return"] > ctx.scores.at[weakest, "total_return"]),
-                "same_picks_as": twins}
+                "same_holdings_as": twins}
 
     def save(round, findings, message_to_pm):
         if round != round_:
@@ -163,7 +155,7 @@ def build(ctx, round_):
 
     tools = [
         Tool("strategy_detail", "Detail for one strategy: metrics, how often each asset (CASH included) was held, "
-             "switches, recent holdings and the current signal.",
+             "months with changed holdings, recent holdings and the current signal.",
              schema({"id": {"type": "string"}}, ["id"]), strategy_detail),
         Tool("save_research", "Save this round's findings and your message to the Portfolio Manager Agent.",
              schema({"round": {"type": "integer", "enum": [round_]},

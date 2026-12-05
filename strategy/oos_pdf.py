@@ -8,9 +8,11 @@ The study itself is `strategy.oos.run_oos`; this module saves its results next t
 2. How the test was set up: the timeline with the test period shaded, the selection rule, the realism rules.
 3. Results table: every strategy shown, in the train and test periods.
 4. Test period: growth of $10,000 and drawdowns.
-5. What realism costs, and the month-by-month test record.
-6. Does in-sample rank predict out-of-sample rank? (all 225 settings).
-7. Conclusions, limitations and disclosures.
+5. Test-period allocation (50/30/20 on the top 3) and the notebook's return / volatility / drawdown /
+   correlation table for each strategy and asset.
+6. What realism costs, and the month-by-month test record.
+7. Does in-sample rank predict out-of-sample rank? (all 225 settings).
+8. Conclusions, limitations and disclosures.
 
 Every sentence with a number is assembled here from the study's results, and every verdict word
 ("beat", "trailed") is computed, so a rebuild on another run can't carry stale claims.
@@ -29,7 +31,7 @@ from reportlab.lib.units import inch  # noqa: E402
 from reportlab.pdfgen import canvas  # noqa: E402
 
 from strategy.analytics import drawdown_series  # noqa: E402
-from strategy.charts import assert_cache_confined  # noqa: E402
+from strategy.charts import allocation_frame, assert_cache_confined, draw_allocation  # noqa: E402
 from strategy.config import RankingConfig  # noqa: E402
 from strategy.oos import TOP5, run_oos, sleeve_returns  # noqa: E402
 from strategy.paths import confine, read_json, write_json  # noqa: E402
@@ -39,7 +41,7 @@ OOS_TITLE = "Out of Sample Testing"
 OUT_NAME = "Out of Sample Testing.pdf"
 FOOTER = ("Hypothetical backtest, not actual trading. Train-period results are in-sample. Test-period results are "
           "out of sample only for strategies chosen on the train period; the full-sample top strategy was chosen "
-          "using the test years too. Costs modeled at {bps:g} bps per side; no taxes. Past performance does not "
+          "using the test years too. Costs modeled at {bps:g} bps of the value traded; no taxes. Past performance does not "
           "guarantee future results.")
 # Series colours, by role, matching the main deck's palette (navy, green, purple; SPY orange, QQQ black).
 ROLE_COLORS = {"winner": "#1f4e79", "top5": "#2e9e6b", "reference": "#7030a0", "region": "#bf9000",
@@ -94,6 +96,8 @@ def _name(summary, sid):
         return f"{sid}: train winner"
     if sid == sel["reference"]:
         return f"{sid}: full-sample top (look-ahead)"
+    if sid == sel["region"]:
+        return f"{sid}: train region pick"
     return f"{sid} buy & hold" if sid in ("SPY", "QQQ") else sid
 
 
@@ -108,6 +112,13 @@ def _style_axes(ax):
     ax.tick_params(colors="#404040", labelsize=8)
 
 
+def _second(summary):
+    """The second strategy charted next to the train winner: the look-ahead reference, or the region pick
+    when the reference *is* the train winner (the full-sample top was also the best on train data)."""
+    sel = summary["selection"]
+    return sel["region"] if sel["reference"] == sel["winner"] else sel["reference"]
+
+
 def _test_frame(summary, daily):
     """Daily test-period returns of the charted series, with the train top 5 as equal sleeves from the test start."""
     cut = pd.Timestamp(summary["split"]["train_end"])
@@ -118,7 +129,11 @@ def _test_frame(summary, daily):
 
 
 def render_charts(summary, daily, out):
-    """Draw the five charts into `out` and return {name: path}."""
+    """Draw the charts (timeline, test growth and drawdowns, bridge, rank stability, test allocations) into `out`.
+
+    Returns:
+        {name: path}.
+    """
     assert_cache_confined()
     roles = _roles(summary)
     paths = {}
@@ -228,6 +243,18 @@ def render_charts(summary, daily, out):
     _style_axes(ax)
     ax.legend(fontsize=7.2, frameon=False, loc="upper left")
     save(fig, "rank_stability")
+
+    # Test-period allocation of the train winner and of the reference (the notebook's stacked-area chart).
+    weights = summary.get("weights", RankingConfig().weights)
+    for role, sid in (("winner", summary["selection"]["winner"]), ("second", _second(summary))):
+        fig, ax = plt.subplots(figsize=(6.2, 3.0))
+        alloc = allocation_frame(summary["allocation_test"][sid], weights, RankingConfig().universe)
+        draw_allocation(ax, alloc, summary["split"]["test_end"], _name(summary, sid), fontsize=7.5)
+        ax.title.set_fontsize(10)
+        ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=(1, 7)))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
+        ax.tick_params(labelsize=7.5)
+        save(fig, f"alloc_{role}")
     return paths
 
 
@@ -257,6 +284,8 @@ class OosReport:
         self.run_name = run_name
         sel = summary["selection"]
         self.w, self.r, self.region = sel["winner"], sel["reference"], sel["region"]
+        self.same = self.w == self.r            # the full-sample top was also the best on train data
+        self.second = _second(summary)
         self.train, self.test = summary["metrics"]["train"], summary["metrics"]["test"]
         self.st = summary["stability"]
 
@@ -271,10 +300,13 @@ class OosReport:
         """Number of calendar months in the test period."""
         return len(self.s["monthly_test"])
 
-    def held_counts(self, sid):
-        """Asset -> test months mostly held, for `sid`, most-held first."""
-        counts = pd.Series([row[sid]["held"] for row in self.s["monthly_test"]]).value_counts()
-        return counts.to_dict()
+    def largest_holding(self, sid):
+        """(asset, average test-period weight, test months held at any weight) of `sid`'s largest test holding."""
+        weights = self.s.get("weights", RankingConfig().weights)
+        alloc = allocation_frame(self.s["allocation_test"][sid], weights, RankingConfig().universe)
+        avg = alloc.mean()
+        asset = avg.idxmax()
+        return asset, float(avg[asset]), int((alloc[asset] > 0).sum())
 
     def headline(self):
         """The summary bullets (all computed)."""
@@ -294,14 +326,19 @@ class OosReport:
             f"<b>{pct(t5['total_return'])}</b>, {_vs(t5['total_return'], spy, qqq)}, with a Sharpe of "
             f"{num(t5['sharpe'])} (SPY {num(s['SPY']['sharpe'])}, QQQ {num(s['QQQ']['sharpe'])}) and a max drawdown "
             f"of {pct(t5['max_drawdown'])} (SPY {pct(s['SPY']['max_drawdown'])}).",
-            f"<b>{r}, the full-sample top strategy,</b> returned {pct(s[r]['total_return'])} in the test period with "
-            f"realistic execution. Its settings were chosen with the test years in view, so this is a look-ahead "
-            f"reference, not an out-of-sample result. "
-            + (f"On train data alone it was #{self.s['selection']['top'].index(r) + 1} of the train top 5 distinct "
-               "strategies, so it is part of the line-up above." if r in self.s["selection"]["top"] else
-               f"On train data alone it ranked {self.train_rank(r)} of 225."),
+            (f"<b>{r} is also the full-sample top strategy:</b> the research pipeline chose it on the whole "
+             "history, and it was already the best setting on train data alone, so here the look-ahead reference and "
+             f"the out-of-sample answer are the same strategy. The region pick, {self.region}, returned "
+             f"{pct(s[self.region]['total_return'])} in the test period." if self.same else
+             f"<b>{r}, the full-sample top strategy,</b> returned {pct(s[r]['total_return'])} in the test period with "
+             f"realistic execution. Its settings were chosen with the test years in view, so this is a look-ahead "
+             f"reference, not an out-of-sample result. "
+             + (f"On train data alone it was #{self.s['selection']['top'].index(r) + 1} of the train top 5 distinct "
+                "strategies, so it is part of the line-up above." if r in self.s["selection"]["top"] else
+                f"On train data alone it ranked {self.train_rank(r)} of 225.")),
             f"<b>{self.realism_verdict()}:</b> the 1-day lag and {self.s['realism']['cost_bps']:g} bps costs "
-            f"{self.realism_change(w)}, and {self.realism_change(r)}.",
+            + (f"{self.realism_change(w)}." if self.same else
+               f"{self.realism_change(w)}, and {self.realism_change(r)}."),
         ]
         return out
 
@@ -323,7 +360,7 @@ class OosReport:
         spy, qqq = s["SPY"]["total_return"], s["QQQ"]["total_return"]
         rc = st["rank_correlation"]
         strength = "barely" if rc < 0.3 else ("partly" if rc < 0.6 else "largely")
-        top_held = next(iter(self.held_counts(w).items()))
+        big, big_w, big_n = self.largest_holding(w)
         t5, wt = s[TOP5]["total_return"], s[w]["total_return"]
         out = [
             f"<b>In-sample rank {strength} predicted out-of-sample rank</b> (rank correlation {num(rc)} across the "
@@ -339,16 +376,17 @@ class OosReport:
              "top 5 in equal sleeves."),
             f"<b>The region pick</b> ({self.region}, the best 3 x 3 neighbourhood in training) returned "
             f"{pct(s[self.region]['total_return'])} out of sample, {_vs(s[self.region]['total_return'], spy, qqq)}.",
-            f"<b>The test period is short and concentrated:</b> {self.months()} months, and {w} spent "
-            f"{top_held[1]} of them mostly in {top_held[0]}. A few holdings decide the result, so it says little "
-            "about the next two years.",
+            f"<b>The test period is short and concentrated:</b> {self.months()} months, and {w} held {big} in "
+            f"{big_n} of them (an average weight of {pct(big_w, 0)}). A few holdings decide the result, so it says "
+            "little about the next two years.",
         ]
         return out
 
     LIMITATIONS = [
         "One split, one history: a different cut date would choose different settings and give different results.",
-        "Costs are an estimate: 10 bps per ETF leg covers spreads and slippage for these liquid ETFs in normal "
-        "markets, but USO and TLT can cost more in stress. No taxes, which would hit a strategy that switches.",
+        "Costs are an estimate: 10 bps of the value traded covers spreads and slippage for these liquid ETFs in "
+        "normal markets, but USO and TLT can cost more in stress. No taxes, which would hit a strategy that "
+        "rebalances every month.",
         "Execution is at the close one trading day after the signal; a real order could fill at a worse price.",
         "Adjusted closes assume dividends are reinvested at the close; ETF expense ratios are already in the prices.",
         "The equal-sleeve line-up is never rebalanced, so it has no rebalancing costs; its sleeves drift apart.",
@@ -389,7 +427,7 @@ class OosReport:
         c.setTitle(OOS_TITLE)
         c.setAuthor(AUTHOR)
         pages = [self.page_summary, self.page_setup, self.page_results, self.page_test_charts,
-                 self.page_realism, self.page_rank, self.page_conclusions]
+                 self.page_allocation, self.page_realism, self.page_rank, self.page_conclusions]
         for i, page in enumerate(pages, start=1):
             page(c)
             self._footer(c, i, len(pages))
@@ -408,7 +446,8 @@ class OosReport:
         c.drawString(0.6 * inch, PAGE_H - 1.2 * inch,
                      f"The top strategy on an 80/20 split, with realistic execution  |  run {self.run_name}")
         tiles = [(self.w, "Top strategy, chosen on train data"), (TOP5, "Train top 5, equal sleeves"),
-                 (self.r, "Full-sample top (look-ahead)"), ("SPY", "SPY buy & hold"), ("QQQ", "QQQ buy & hold")]
+                 (self.second, "Train region pick" if self.same else "Full-sample top (look-ahead)"),
+                 ("SPY", "SPY buy & hold"), ("QQQ", "QQQ buy & hold")]
         gap = 0.15 * inch
         tw = (PAGE_W - 1.2 * inch - 4 * gap) / 5
         top, th = PAGE_H - 1.8 * inch, 1.18 * inch
@@ -450,10 +489,11 @@ class OosReport:
             "execution. Top strategy = best train total return; the firm's line-up = the top 5 distinct return "
             "streams (twins once); region pick = best mean of a setting and its neighbours within one step.",
             f"<b>Realistic execution:</b> trade at the close {rz['lag_days']} trading day after the month-end "
-            f"signal; {rz['cost_bps']:g} bps per ETF leg on every switch (sell and buy); cash earns the 13-week "
-            "T-bill rate. No taxes.",
+            f"signal; each month the top 3 are reset to {self.split()}, and {rz['cost_bps']:g} bps is paid on the "
+            "value traded in ETFs (turnover; cash moves are free); cash earns the 13-week T-bill rate. No taxes.",
             f"<b>Look-ahead reference:</b> {self.r}, the research pipeline's top strategy, chosen on the full "
-            "history. Run with the same realistic rules, but not out of sample.",
+            "history. Run with the same realistic rules, but not out of sample"
+            + (" (in this run it is also the train winner)." if self.same else "."),
         ]
         text_w = 4.0 * inch
         Deck._flow(c, 0.6 * inch, 0.8 * inch, text_w, PAGE_H - 2.1 * inch, self._bullets(items, "body"))
@@ -465,36 +505,36 @@ class OosReport:
         sel = self.s["selection"]
         parts = []
         if sid == self.w:
-            parts.append("Train winner (top strategy)")
+            parts.append("Train winner")
         elif sid in sel["top"]:
             parts.append(f"Train top 5, #{sel['top'].index(sid) + 1}")
         if sid == self.region:
             parts.append("train region pick")
         if sid == self.r:
-            parts.append("full sample (look-ahead)")
+            parts.append("full-sample top too" if sid == self.w else "full sample (look-ahead)")
         return "; ".join(parts)
 
     def page_results(self, c):
         """Page 3: every strategy's train and test results in one table."""
         self._header(c, "Results: Train (In-Sample) vs Test (Out of Sample)")
         head = ["Strategy", "Selected by", "Train total", "Train ann.", "Test total", "Test ann.", "Test vol.",
-                "Test max DD", "Test Sharpe", "Corr. SPY", "Test rank", "Switches", "Cost drag"]
+                "Test max DD", "Test Sharpe", "Corr. SPY", "Test rank", "Turnover\na year", "Cost drag"]
         data, bold = [head], []
         rows = [self.w, TOP5, *[s for s in self.s["selection"]["shown"] if s != self.w], "SPY", "QQQ"]
         for r, sid in enumerate(rows, start=1):
             tr, te = self.train[sid], self.test[sid]
             name = self.s["labels"].get(sid, f"{sid} buy & hold") if sid not in ("SPY", "QQQ") else f"{sid} buy & hold"
-            role = "Train top 5, equal sleeves" if sid == TOP5 else ("benchmark" if sid in ("SPY", "QQQ")
+            role = "the firm's process" if sid == TOP5 else ("benchmark" if sid in ("SPY", "QQQ")
                                                                     else self._role(sid))
             rank = self.st["test_rank"].get(sid)
             data.append([f"{sid}" if sid not in (TOP5, "SPY", "QQQ") else name, role, pct(tr["total_return"]),
                          pct(tr["cagr"]), pct(te["total_return"]), pct(te["cagr"]), pct(te["volatility"]),
                          pct(te["max_drawdown"]), num(te["sharpe"]), num(te["correlation"]),
-                         f"{rank} / 225" if rank else "", str(te.get("switches", "")),
+                         f"{rank} / 225" if rank else "", pct(te["turnover"], 0) if "turnover" in te else "",
                          pct(te["cost_drag"], 2) if "cost_drag" in te else ""])
             if sid in (self.w, TOP5):
                 bold.append(r)
-        widths = [1.35, 2.05, 0.68, 0.66, 0.68, 0.66, 0.62, 0.74, 0.7, 0.62, 0.66, 0.58, 0.66]
+        widths = [1.6, 1.8, 0.68, 0.66, 0.68, 0.66, 0.62, 0.74, 0.7, 0.62, 0.66, 0.58, 0.66]
         t = Deck._table(data, [w * inch for w in widths], font=7.8, pad=2.4, bold_rows=bold)
         t.setStyle([("ALIGN", (1, 0), (1, -1), "LEFT")])
         tw, th = t.wrapOn(c, PAGE_W, PAGE_H)
@@ -505,8 +545,8 @@ class OosReport:
             f"Train {sp['train_start']} to {sp['train_end']}; test {sp['test_start']} to {sp['test_end']}. All "
             "strategy figures use realistic execution. Ann. = annualized return. Corr. SPY = correlation of daily "
             "returns with SPY in the test period. Test rank = rank of the setting's test total return among the 225 "
-            "grid settings. Switches = changes of holding in the test period; cost drag = test total return lost to "
-            "trading costs. The equal-sleeve line-up starts each period with 20% in each of the train top 5 and "
+            "grid settings. Turnover a year = value traded in ETFs per year as a share of the portfolio (replacing "
+            "every holding once = 200%: sell 100%, buy 100%); cost drag = test total return lost to trading costs. The equal-sleeve line-up starts each period with 20% in each of the train top 5 and "
             "is not rebalanced. Bold: the two out-of-sample answers to \"what would the top strategy have done\".",
             "small")])
 
@@ -518,15 +558,56 @@ class OosReport:
         self._image(c, "test_growth", 0.6 * inch, bottom, w, top - bottom)
         self._image(c, "test_drawdowns", 0.6 * inch + w + 0.3 * inch, bottom, w, top - bottom)
         s = self.test
-        dd = {sid: s[sid]["max_drawdown"] for sid in (self.w, TOP5, self.r, "SPY", "QQQ")}
+        dd = {sid: s[sid]["max_drawdown"] for sid in dict.fromkeys((self.w, TOP5, self.r, "SPY", "QQQ"))}
         deepest = min(dd, key=dd.get)
         Deck._flow(c, 0.6 * inch, 0.75 * inch, PAGE_W - 1.2 * inch, 0.75 * inch, self._bullets([
             f"Max drawdowns in the test period: {self.w} {pct(dd[self.w])}, the train top 5 {pct(dd[TOP5])}, "
-            f"{self.r} {pct(dd[self.r])}, SPY {pct(dd['SPY'])} and QQQ {pct(dd['QQQ'])}. The deepest was "
+            + ("" if self.same else f"{self.r} {pct(dd[self.r])}, ")
+            + f"SPY {pct(dd['SPY'])} and QQQ {pct(dd['QQQ'])}. The deepest was "
             f"{'the train top 5' if deepest == TOP5 else deepest}"
             + (": rotation did not reduce drawdowns out of sample." if deepest not in ("SPY", "QQQ")
                else ": the rotation strategies fell less than that benchmark."),
         ], "body"))
+
+    def split(self):
+        """The rank weights as text, e.g. "50/30/20"."""
+        return "/".join(f"{w * 100:g}" for w in self.s.get("weights", RankingConfig().weights))
+
+    def page_allocation(self, c):
+        """Page 5: test-period allocations (two stacked-area charts) and the notebook's statistics table."""
+        self._header(c, f"The Test Period: Allocation ({self.split()} on the Top 3) and Each Holding's Return, "
+                        "Volatility, Drawdown and Correlation")
+        gap = 0.3 * inch
+        w = (PAGE_W - 1.2 * inch - gap) / 2
+        top, chart_h = PAGE_H - 1.25 * inch, 2.75 * inch
+        self._image(c, "alloc_winner", 0.6 * inch, top - chart_h, w, chart_h)
+        self._image(c, "alloc_second", 0.6 * inch + w + gap, top - chart_h, w, chart_h)
+        ts = self.s["test_stats"]
+        head = ["Test months, same dates", "Total return", "Annualized\nvolatility", "Biggest\ndrawdown",
+                "Correlation\nwith SPY", f"Average weight\nin {self.w}"]
+        weights = self.s.get("weights", RankingConfig().weights)
+        avg = allocation_frame(self.s["allocation_test"][self.w], weights, RankingConfig().universe).mean()
+        strategies = [sid for sid in ts["rows"] if sid == TOP5 or sid in (self.w, self.r, self.region)]
+        data, bold = [head], [1]
+        for sid, row in ts["rows"].items():
+            label = (_name(self.s, sid) if sid in strategies else
+                     "CASH (0%, constant)" if sid == "CASH" else f"{sid} buy & hold")
+            data.append([label, pct(row["total_return"]), pct(row["volatility"]), pct(row["max_drawdown"]),
+                         num(row["corr_spy"]), "" if sid in strategies else pct(float(avg.get(sid, 0.0)), 0)])
+        full_w = PAGE_W - 1.2 * inch
+        t = Deck._table(data, [3.1 * inch] + [(full_w - 3.1 * inch) / 5] * 5, font=7.8, pad=1.6, bold_rows=bold)
+        t.setStyle([("ALIGN", (0, 0), (0, -1), "LEFT"),
+                    ("LINEABOVE", (0, len(strategies) + 1), (-1, len(strategies) + 1), 1.2, NAVY)])
+        y = top - chart_h - 0.12 * inch
+        tw, th = t.wrapOn(c, PAGE_W, PAGE_H)
+        t.drawOn(c, 0.6 * inch, y - th)
+        y -= th + 0.05 * inch
+        Deck._flow(c, 0.6 * inch, 0.7 * inch, full_w, max(y - 0.7 * inch, 0.2 * inch), [_p(
+            f"{ts['months']} test months, {ts['first'][:7]} to {ts['last'][:7]}, month-end closes; strategies with "
+            "realistic execution. The research notebook's definitions: total return compounds the monthly returns; "
+            "annualized volatility = standard deviation of monthly returns x &radic;12; biggest drawdown = the lowest "
+            "month-end value against its previous high (or the start); correlation of monthly returns with SPY (n/a "
+            "for CASH). Charts: weights set at each month end, before the next day's trade.", "small")])
 
     def page_realism(self, c):
         """Page 5: the realism bridge chart and the month-by-month test record."""
@@ -542,7 +623,7 @@ class OosReport:
                  f"costs {sign(b[3][sid] - b[2][sid])}." for sid in dict.fromkeys([self.w, self.r])]
         items.append("Costs always cost; the one-day lag can help or hurt, because it moves each trade to a "
                      "different price. A gain from the lag is timing luck, not an edge. Cash yield matters only in "
-                     "months spent in cash.")
+                     "months when CASH is one of the three holdings.")
         Deck._flow(c, 0.6 * inch, bottom, left_w, top - chart_h - 0.15 * inch - bottom, self._bullets(items, "body"))
         ids = list(dict.fromkeys([self.w, self.r]))
         head = ["Month", *[f"{sid} held" for sid in ids], *ids, "SPY", "QQQ"]
@@ -572,8 +653,10 @@ class OosReport:
             f"(better than {pct(st['test_percentile'][self.w], 0)} of settings).",
             f"<b>The best test setting</b> was {best} ({pct(st['test_total'][best])}), which ranked "
             f"{self.train_rank(best)} of 225 in training.",
-            f"<b>{self.r}</b> (look-ahead reference) ranked {self.train_rank(self.r)} of 225 in training (ties "
-            f"share a rank) and {st['test_rank'][self.r]} in the test period.",
+            (f"<b>The region pick {self.region}</b> ranked {self.train_rank(self.region)} of 225 in training and "
+             f"{st['test_rank'][self.region]} in the test period." if self.same else
+             f"<b>{self.r}</b> (look-ahead reference) ranked {self.train_rank(self.r)} of 225 in training (ties "
+             f"share a rank) and {st['test_rank'][self.r]} in the test period."),
             f"<b>Across the grid,</b> {pct(st['share_beating_spy'], 0)} of settings beat SPY's test return of "
             f"{pct(s['SPY']['total_return'])}, and the median setting returned {pct(st['test_median'])}.",
         ]

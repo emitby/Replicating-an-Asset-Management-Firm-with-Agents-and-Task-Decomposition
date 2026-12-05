@@ -10,8 +10,10 @@ Conventions:
   blend of SPY with a strategy, rebalanced daily to fixed weights (a
   simplification that the PDF discloses).
 - Attribution works on holding months (month-end to month-end), because the
-  strategy decides once a month: what each held asset earned, the strategy in
-  SPY's worst months, and what it held through its maximum drawdown.
+  strategy decides once a month: each asset's weight and contribution (weight x
+  the asset's return in each month, summed), the strategy in SPY's worst months,
+  and what it held through its maximum drawdown. A month's holdings are written
+  best rank first, e.g. "QQQ/GLD/TLT" (50/30/20).
 """
 
 import numpy as np
@@ -169,42 +171,64 @@ def monthly_returns(daily, picks):
     return (1 + daily).groupby(opened).prod() - 1
 
 
-def attribution(returns, picks, strategy_ids, n_stress=10):
+def holdings_label(row):
+    """One month's holdings, best rank first: ``"QQQ/GLD/TLT"`` (a single ticker for a one-asset strategy)."""
+    return "/".join(row)
+
+
+def attribution(returns, picks, strategy_ids, prices, weights, n_stress=10):
     """Where each strategy's return came from, and how it behaved when SPY fell.
 
     Answers two questions with computed data: what drove the outperformance (which assets were
-    held and what they earned), and whether the rotation limited drawdowns (its returns in SPY's
-    worst months, its own worst months, and what it held through its maximum drawdown).
+    held, at what weight, and what they contributed), and whether the rotation limited drawdowns
+    (its returns in SPY's worst months, its own worst months, and what it held through its maximum
+    drawdown).
+
+    An asset's contribution is the sum over holding months of (its weight x its month-end-to-month-end
+    return). The strategy's monthly return is exactly the sum of its holdings' weighted returns, so the
+    contributions add up to the sum of the strategy's monthly returns (not its compounded total).
 
     Args:
         returns: daily returns over the scored window (strategy columns, SPY, QQQ).
-        picks: id -> month-end picks DataFrame (column 0 = the held asset).
+        picks: id -> month-end picks DataFrame (column k = the (k+1)-th ranked asset).
         strategy_ids: the strategies to analyze.
+        prices: daily adjusted closes of the ETFs (CASH is not a column; it earns 0%).
+        weights: weight of each rank, best first (`RankingConfig.weights`).
         n_stress: how many of SPY's worst months to report.
 
     Returns:
-        {id: {"by_asset": {asset: {"months", "share_of_months", "compounded_return"}},
+        {id: {"by_asset": {asset: {"months", "share_of_months", "average_weight", "months_as_top",
+                                   "contribution", "return_while_held"}} (largest contribution first),
               "spy_worst_months": {"months", "spy_avg_return", "strategy_avg_return", "strategy_positive",
                                    "detail": [{"month", "spy", "strategy", "held"}]},
               "worst_months": [{"month", "return", "held", "spy"}] (3 worst),
               "max_drawdown": {"depth", "peak", "trough", "held"}}}.
-        Months are labelled by the month in which the holding period ends (e.g. "2022-06").
+        Months are labelled by the month in which the holding period ends (e.g. "2022-06"); "held" is
+        `holdings_label` of that month's holdings.
     """
     out = {}
     for sid in strategy_ids:
         p = picks[sid]
-        held = p[0]
         strat = monthly_returns(returns[sid], p)
         spy = monthly_returns(returns["SPY"], p).reindex(strat.index)
-        held = held.reindex(strat.index)
+        p = p.reindex(strat.index)
+        held = p.apply(holdings_label, axis=1)
         opens = list(strat.index)
         closes = opens[1:] + [returns.index[-1]]
         close_of = dict(zip(opens, closes))
         month = lambda d: close_of[d].strftime("%Y-%m")   # label a holding month by the month it closes in
+        # Each asset's return over each holding month (open close to next close); CASH earns 0%
+        asset_ret = pd.DataFrame({t: prices[t].reindex(closes).to_numpy() / prices[t].reindex(opens).to_numpy() - 1
+                                  for t in prices.columns}, index=strat.index)
         by_asset = {}
-        for asset, rets in strat.groupby(held):
-            by_asset[asset] = {"months": int(len(rets)), "share_of_months": float(len(rets) / len(strat)),
-                               "compounded_return": float((1 + rets).prod() - 1)}
+        for asset in dict.fromkeys(p.to_numpy().ravel()):
+            w = sum(wt * (p[k] == asset) for k, wt in enumerate(weights))   # weight per month (0 if not held)
+            r = asset_ret[asset] if asset in asset_ret else pd.Series(0.0, index=strat.index)
+            on = w > 0
+            by_asset[asset] = {"months": int(on.sum()), "share_of_months": float(on.mean()),
+                               "average_weight": float(w.mean()), "months_as_top": int((p[0] == asset).sum()),
+                               "contribution": float((w * r).sum()),
+                               "return_while_held": float((1 + r[on]).prod() - 1)}
         worst_spy = spy.nsmallest(n_stress).index
         stress = {"months": len(worst_spy), "spy_avg_return": float(spy[worst_spy].mean()),
                   "strategy_avg_return": float(strat[worst_spy].mean()),
@@ -218,12 +242,60 @@ def attribution(returns, picks, strategy_ids, n_stress=10):
         peak = equity.loc[:trough].idxmax()
         # Holding months that overlap the fall: opened before the trough and closed after the peak
         during = [held[o] for o, c in zip(opens, closes) if o < trough and c > peak]
-        out[sid] = {"by_asset": dict(sorted(by_asset.items(), key=lambda kv: -kv[1]["months"])),
+        out[sid] = {"by_asset": dict(sorted(by_asset.items(), key=lambda kv: -kv[1]["contribution"])),
                     "spy_worst_months": stress, "worst_months": worst,
                     "max_drawdown": {"depth": float(equity.loc[trough] / equity.loc[peak] - 1),
                                      "peak": str(peak.date()), "trough": str(trough.date()),
                                      "held": list(dict.fromkeys(during))}}
     return out
+
+
+def calendar_monthly(returns, prices, ids, assets):
+    """Month-end-to-month-end returns over a window that starts the day after a month end and ends on one.
+
+    Strategy months are the daily returns compounded by calendar month: the window's months are exactly the
+    holding months. Asset months come from the month-end closes (the close before the window included);
+    CASH, which has no price column, earns 0%.
+
+    Args:
+        returns: daily returns (columns include `ids`), from the first day after a month end to a month end.
+        prices: daily closes of the ETFs, covering the window and the month end before it.
+        ids: strategy (or benchmark) columns of `returns`.
+        assets: assets of the universe, in order (CASH included).
+
+    Returns:
+        A DataFrame (month x [ids..., assets...]) of plain monthly returns, indexed by month-end date.
+    """
+    months = returns.index.to_period("M")
+    strat = (1 + returns[list(ids)]).groupby(months).prod() - 1
+    closes = prices.loc[:returns.index[-1]].groupby(prices.loc[:returns.index[-1]].index.to_period("M")).last()
+    etf = closes.pct_change().reindex(strat.index)
+    out = pd.concat([strat, *[etf[[a]] if a in etf else pd.DataFrame({a: 0.0}, index=strat.index)
+                              for a in assets]], axis=1)
+    out.index = returns.index.to_series().groupby(months).max().to_numpy()
+    return out
+
+
+def monthly_stats(monthly, bench="SPY"):
+    """The notebook's per-series table: total return, annualized volatility, biggest drawdown, correlation.
+
+    Same definitions as `top_n_strategy.ipynb` (cells 15 and 17), on monthly returns:
+    total return = prod(1 + r) - 1; annualized volatility = std(r) x sqrt(12); biggest drawdown = the lowest
+    growth / running peak - 1, with the running peak floored at the starting 1 (a fall below the start counts);
+    correlation = correlation of monthly returns with `bench` (undefined, NaN, for CASH's constant 0%).
+
+    Args:
+        monthly: plain monthly returns, one column per series (`calendar_monthly`).
+        bench: the column correlations are measured against.
+
+    Returns:
+        A DataFrame indexed by series with columns total_return, volatility, max_drawdown, corr_spy.
+    """
+    growth = (1 + monthly).cumprod()
+    flat = monthly.std() == 0          # a constant series (CASH): correlation undefined, not a warning
+    corr = monthly.loc[:, ~flat].corrwith(monthly[bench]).reindex(monthly.columns)
+    return pd.DataFrame({"total_return": growth.iloc[-1] - 1, "volatility": monthly.std() * np.sqrt(12),
+                         "max_drawdown": (growth / growth.cummax().clip(lower=1) - 1).min(), "corr_spy": corr})
 
 
 def report_series(final_ids):

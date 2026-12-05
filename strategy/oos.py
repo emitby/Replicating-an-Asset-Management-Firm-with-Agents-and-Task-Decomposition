@@ -1,4 +1,4 @@
-"""Out-of-sample test of the monthly top-ETF rotation: an 80/20 split and a realistic backtest.
+"""Out-of-sample test of the monthly top-3 rotation (50/30/20): an 80/20 split and a realistic backtest.
 
 The research pipeline picks its strategies from the whole history, so their results are in-sample:
 the winning setting was chosen with the very data it is scored on. This module asks what an investor
@@ -18,8 +18,11 @@ reported too, but only as a look-ahead reference: it was chosen using the test y
 **Realistic execution** (`Realism`, `run_realistic`), against the notebook's frictionless version:
 - the signal is computed at the month-end close, and the trade happens at the close
   `lag_days` trading days later (you can't trade at the close you computed the signal from);
-- every switch costs `cost_bps` per side for each ETF leg (sell the old ETF, buy the new one), covering
-  bid-ask spread, slippage and commission. Moving into or out of cash has one ETF leg;
+- every rebalance costs `cost_bps` on the value traded in ETFs, covering bid-ask spread, slippage and
+  commission. The value traded is the turnover: the sum over ETFs of |target weight - drifted weight|,
+  where the drifted weight is what last month's position has grown into by the trade close. Each month
+  the weights are reset to 50/30/20, so there is some turnover even when the three holdings don't
+  change; cash moves are free;
 - cash earns the 13-week T-bill rate (the quoted yield of the previous day accrues each day) instead of 0%.
 Taxes are not modeled. With ``Realism(0, 0, False)`` the engine reproduces `ranking.run_strategy`
 exactly (tested), so every difference in the results comes from the three realism switches.
@@ -30,10 +33,10 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import pandas as pd
 
-from strategy.analytics import series_metrics
+from strategy.analytics import calendar_monthly, monthly_stats, series_metrics
 from strategy.config import CASH, RankingConfig
-from strategy.ranking import RankingError, StrategySpec, daily_rf, grid, id_order, leaders, month_ends, \
-    monthly_prices, stream_key
+from strategy.ranking import RankingError, StrategySpec, allocation, daily_rf, drift_returns, grid, id_order, \
+    month_ends, monthly_prices, ranked, stream_key
 
 TRAIN_SHARE = 0.8
 TOP5 = "TOP5-EW"      # id of the train top-5 line-up held in equal sleeves (the firm's own process, out of sample)
@@ -45,7 +48,7 @@ class Realism:
 
     Attributes:
         lag_days: trading days between the month-end signal and the trade (0 = trade at the signal close).
-        cost_bps: cost of each ETF leg of a switch, in basis points of the traded value.
+        cost_bps: trading cost in basis points of the value traded in ETFs at each rebalance.
         cash_yield: cash earns the T-bill rate (True) or 0% (False, as in the notebook).
     """
     lag_days: int = 1
@@ -82,7 +85,7 @@ def split_date(px, train_share=TRAIN_SHARE):
     return ends[ends <= cut][-1]
 
 
-def run_realistic(px, spec, universe=None, realism=REALISTIC):
+def run_realistic(px, spec, universe=None, realism=REALISTIC, weights=None):
     """Run one strategy with realistic execution.
 
     Args:
@@ -90,43 +93,47 @@ def run_realistic(px, spec, universe=None, realism=REALISTIC):
         spec: the strategy (`ranking.StrategySpec`).
         universe: ranked assets in tie-break order (default: `RankingConfig().universe`).
         realism: execution assumptions.
+        weights: weight of each rank, best first (default: `RankingConfig().weights`, 50/30/20).
 
     Returns:
-        (net daily returns, held, costs): ``held`` is the asset held on each return day; ``costs`` is the
-        fraction of the portfolio paid in trading costs on each day (0 on most days). Returns end at the
-        last completed month end, like `ranking.run_strategy`.
+        (net daily returns, held, costs, turnover), all indexed by return day: ``held`` is the holdings
+        bought at the last trade before that day, best rank first (e.g. "QQQ/GLD/TLT"); ``costs`` is the
+        fraction of the portfolio paid in trading costs that day and ``turnover`` the fraction traded in
+        ETFs that day (both 0 except on trade closes). Returns end at the last completed month end, like
+        `ranking.run_strategy`.
 
     Raises:
         RankingError: not enough history for the MA term and lookback.
     """
     universe = RankingConfig().universe if universe is None else tuple(universe)
-    lead = leaders(monthly_prices(px, universe), spec)
-    if len(lead) < 2:
+    weights = tuple(RankingConfig().weights if weights is None else weights)
+    picks = ranked(monthly_prices(px, universe), spec, len(weights))
+    if len(picks) < 2:
         raise RankingError(f"{spec.id}: not enough history for the MA term and lookback.")
     days = px.index
     end = month_ends(px)[-1]
-    # Each pick is traded at the close `lag_days` after its signal date; picks that would trade after the
-    # data ends are dropped (the last one is the current signal, never held, as in the ranking engine).
-    at = days.get_indexer(lead.index) + realism.lag_days
+    # Each ranking is traded at the close `lag_days` after its signal date; rankings that would trade after
+    # the data ends are dropped (the last one is the current signal, never held, as in the ranking engine).
+    at = days.get_indexer(picks.index) + realism.lag_days
     ok = at < len(days)
-    trades = pd.Series(lead.to_numpy()[ok], index=days[at[ok]])
-    # A day's return (previous close -> this close) belongs to the asset bought at a close *before* it.
-    held = trades.reindex(days).ffill().shift(1).loc[:end].dropna()
+    targets = allocation(picks, weights, universe)[ok].set_axis(days[at[ok]])
+    labels = pd.Series(["/".join(r) for r in picks.to_numpy()[ok]], index=targets.index)
 
     rets = px[[t for t in universe if t != CASH]].pct_change()
     # Cash accrues yesterday's quoted T-bill yield (known at the time), or nothing in the notebook version.
     rets[CASH] = daily_rf(px).shift(1).fillna(0.0) if realism.cash_yield else 0.0
-    rets = rets.loc[held.index]
-    gross = pd.Series(rets.to_numpy()[np.arange(len(held)), rets.columns.get_indexer(held.to_numpy())],
-                      index=held.index)
+    gross, drifted = drift_returns(rets, targets, end)
+    # A day's return (previous close -> this close) belongs to the holdings bought at a close *before* it.
+    held = labels.reindex(days).ffill().shift(1).loc[gross.index]
 
-    # Trading costs at each switch's close: one leg per ETF sold or bought (cash has no leg).
-    prev = trades.shift(1)
-    switch = trades[(trades != prev) & prev.notna()]
-    legs = (switch != CASH).astype(int) + (prev.loc[switch.index] != CASH).astype(int)
-    costs = (legs * realism.cost_bps / 1e4).reindex(held.index).fillna(0.0)
+    # Turnover at each rebalance close: ETF weight bought or sold to go from the drifted weights back to the
+    # targets (cash legs are free). The first trade only sets up the portfolio and is not charged.
+    etfs = [t for t in targets.columns if t != CASH]
+    turn = (targets[etfs] - drifted[etfs]).abs().sum(axis=1).iloc[1:]
+    turnover = turn.reindex(gross.index).fillna(0.0)
+    costs = turnover * realism.cost_bps / 1e4
     net = (1 + gross) * (1 - costs) - 1
-    return net, held, costs
+    return net, held, costs, turnover
 
 
 def _total(r):
@@ -138,10 +145,10 @@ def run_grid(px, cfg, realism=REALISTIC, extra=()):
     """Run every round-1 grid setting (and any `extra` specs) with the given realism.
 
     Returns:
-        (returns, held, costs): three DataFrames with one column per strategy id.
+        (returns, held, costs, turnover): four DataFrames with one column per strategy id.
     """
-    out = {s.id: run_realistic(px, s, cfg.universe, realism) for s in [*grid(cfg), *extra]}
-    return tuple(pd.DataFrame({sid: v[i] for sid, v in out.items()}) for i in range(3))
+    out = {s.id: run_realistic(px, s, cfg.universe, realism, cfg.weights) for s in [*grid(cfg), *extra]}
+    return tuple(pd.DataFrame({sid: v[i] for sid, v in out.items()}) for i in range(4))
 
 
 def neighbourhood_mean(totals, ma, lookback, cfg, radius=1):
@@ -196,10 +203,10 @@ def _metrics(r, rf, spy):
 
 
 def monthly_table(rets, held, ids, spy, qqq):
-    """Calendar-month returns of strategies `ids` in a window, with the asset each mostly held, and SPY and QQQ.
+    """Calendar-month returns of strategies `ids` in a window, with the holdings each mostly had, and SPY and QQQ.
 
     Args:
-        rets, held: daily net returns and held assets (columns: strategy ids), restricted to the window.
+        rets, held: daily net returns and holdings (columns: strategy ids), restricted to the window.
         ids: the strategies to tabulate.
         spy, qqq: daily benchmark returns over the same days.
 
@@ -215,6 +222,29 @@ def monthly_table(rets, held, ids, spy, qqq):
     return rows
 
 
+def _test_stats(test, top5, px, cfg, ids):
+    """Monthly statistics (`analytics.monthly_stats`) over the test months, as JSON-ready dicts (NaN -> None).
+
+    Rows: `ids` (deduplicated), the train top 5 in equal sleeves (`TOP5`), then each asset of the universe.
+    """
+    frame = test[list(dict.fromkeys(ids))].assign(**{TOP5: top5})
+    monthly = calendar_monthly(frame, px, list(frame.columns), cfg.universe)
+    stats = monthly_stats(monthly)
+    return {"months": len(monthly), "first": str(monthly.index[0].date()), "last": str(monthly.index[-1].date()),
+            "rows": {sid: {k: (None if v != v else float(v)) for k, v in row.items()}
+                     for sid, row in stats.iterrows()}}
+
+
+def _test_holdings(px, sid, cfg, cut, end):
+    """The holdings set at each month end from the split through the one before `end`, best rank first.
+
+    Each list is held over the following month (bought one trading day later under realistic execution).
+    """
+    picks = ranked(monthly_prices(px, cfg.universe), StrategySpec.from_id(sid), len(cfg.weights))
+    picks = picks[(picks.index >= cut) & (picks.index < end)]
+    return {str(d.date()): list(r) for d, r in picks.iterrows()}
+
+
 def run_oos(px, cfg=None, reference="MA7-LB9", train_share=TRAIN_SHARE, realism=REALISTIC):
     """The whole out-of-sample study.
 
@@ -227,13 +257,16 @@ def run_oos(px, cfg=None, reference="MA7-LB9", train_share=TRAIN_SHARE, realism=
 
     Returns:
         (summary, daily): ``summary`` is a JSON-ready dict (split, selection, metrics per window including
-        the train top 5 held in equal sleeves (`TOP5`), realism bridge, rank stability, monthly test table);
+        the train top 5 held in equal sleeves (`TOP5`), realism bridge, rank stability, monthly test table,
+        ``allocation_test``: the holdings set at each test-period month end, best first, per strategy, and
+        ``test_stats``: the notebook's monthly statistics over the test months for the train winner, the train
+        top 5, the reference and every asset of the universe);
         ``daily`` holds the daily net returns over the whole scored history of the strategies shown, plus
         SPY, QQQ and rf, for the charts.
     """
     cfg = cfg or RankingConfig()
     cut = split_date(px, train_share)
-    rets, held, costs = run_grid(px, cfg, realism, extra=[StrategySpec.from_id(reference)])
+    rets, held, costs, turnover = run_grid(px, cfg, realism, extra=[StrategySpec.from_id(reference)])
     start = rets[[s.id for s in grid(cfg)]].apply(lambda c: c.first_valid_index()).max()
     end = rets.index[-1]
     rf = daily_rf(px)
@@ -257,9 +290,10 @@ def run_oos(px, cfg=None, reference="MA7-LB9", train_share=TRAIN_SHARE, realism=
         "test": {**window(test[shown], None, None), **window(top5_test, None, None),
                  **window(bench_test, None, None)},
     }
+    years = len(test) / 252
     for sid in shown:
-        test_held = held[sid].loc[test.index]
-        metrics["test"][sid]["switches"] = int((test_held != test_held.shift(1)).iloc[1:].sum())
+        # Turnover a year: the share of the portfolio traded in ETFs per year (one full replacement = 100%).
+        metrics["test"][sid]["turnover"] = float(turnover[sid].loc[test.index].sum() / years)
         metrics["test"][sid]["cost_drag"] = _total(test[sid]) - _total(
             (1 + test[sid]) / (1 - costs[sid].loc[test.index]) - 1)
 
@@ -268,12 +302,12 @@ def run_oos(px, cfg=None, reference="MA7-LB9", train_share=TRAIN_SHARE, realism=
     steps = [("Notebook rules (trade at the signal close, no costs, cash 0%)", FRICTIONLESS),
              ("+ cash earns the T-bill rate", Realism(0, 0.0, True)),
              (f"+ trade {realism.lag_days} day after the signal", Realism(realism.lag_days, 0.0, True)),
-             (f"+ {realism.cost_bps:g} bps per side on every switch (realistic)", realism)]
+             (f"+ {realism.cost_bps:g} bps on the value traded at each rebalance (realistic)", realism)]
     bridge = []
     for label, rz in steps:
         row = {"step": label}
         for sid in dict.fromkeys([winner, reference]):
-            r = run_realistic(px, StrategySpec.from_id(sid), cfg.universe, rz)[0]
+            r = run_realistic(px, StrategySpec.from_id(sid), cfg.universe, rz, cfg.weights)[0]
             row[sid] = _total(r.loc[r.index > cut])
         bridge.append(row)
 
@@ -308,6 +342,10 @@ def run_oos(px, cfg=None, reference="MA7-LB9", train_share=TRAIN_SHARE, realism=
                                       bench_test["SPY"], bench_test["QQQ"]),
         "labels": {**{sid: StrategySpec.from_id(sid).label for sid in shown},
                    TOP5: "Train top 5, equal sleeves"},
+        "weights": list(cfg.weights),
+        "test_stats": _test_stats(test, top5_test[TOP5], px, cfg, [winner, reference, region]),
+        "allocation_test": {sid: _test_holdings(px, sid, cfg, cut, end)
+                            for sid in dict.fromkeys([winner, reference, region])},
     }
     daily = rets.loc[start:end, shown].join(bench.loc[start:end]).assign(rf=rf.loc[start:end])
     return summary, daily

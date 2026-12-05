@@ -23,17 +23,20 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from strategy.analytics import drawdown_series  # noqa: E402
+from strategy.config import RankingConfig  # noqa: E402
 from strategy.paths import PROJECT_DIR, confine  # noqa: E402
+from strategy.ranking import allocation  # noqa: E402
 
 FINAL_COLORS = ("#1f4e79", "#2e9e6b", "#7030a0", "#bf9000", "#17becf")
 BENCH_COLORS = {"SPY": "#c55a11", "QQQ": "#000000"}
-CHART_KINDS = ("growth_final", "drawdowns_final", "round1_heatmap", "rounds_bars", "correlation", "blend", "holdings")
-REQUIRED_CHARTS = ("growth_final", "drawdowns_final", "round1_heatmap", "rounds_bars", "correlation", "holdings")
+CHART_KINDS = ("growth_final", "drawdowns_final", "round1_heatmap", "rounds_bars", "correlation", "blend",
+               "allocation")
+REQUIRED_CHARTS = ("growth_final", "drawdowns_final", "round1_heatmap", "rounds_bars", "correlation", "allocation")
 # One fixed color per asset the strategy can hold (the notebook's palette; CASH in grey).
 ASSET_COLORS = {"SPY": "#eb6834", "QQQ": "#2a78d6", "TLT": "#1baf7a", "IEF": "#eda100", "GLD": "#e87ba4",
                 "USO": "#8a5cd6", "CASH": "#9e9e9e"}
 # Charts drawn only by code for the pitchbook (not offered to the Presentation Agent).
-PITCH_CHARTS = ("pitch_performance",)
+PITCH_CHARTS = ("pitch_performance", "allocation_wide")
 
 
 class ChartError(ValueError):
@@ -49,8 +52,9 @@ class ChartData:
         scores: risk/return table (rows: strategy ids, SPY, QQQ).
         specs: id -> strategy dict (id, label, ma, lookback).
         pm: pm.json (top5, proposals, final).
-        analytics: analytics.json (portfolio_fit for the correlation and blend charts; ``held``, the asset
-            held in each holding month, for the holdings chart).
+        analytics: analytics.json (portfolio_fit for the correlation and blend charts; ``held``, the assets
+            held in each holding month best rank first, and ``weights``, the weight of each rank, for the
+            allocation chart).
         round1_ids: the round-1 grid ids, in table order.
     """
     returns: pd.DataFrame
@@ -71,6 +75,50 @@ class ChartData:
             return sid
         s = self.specs[sid]
         return f"MA {s['ma']}m / LB {s['lookback']}m"
+
+
+def allocation_frame(held, weights, universe):
+    """Target weights per holding month from saved holdings.
+
+    Args:
+        held: opening date (str or Timestamp) -> list of tickers, best rank first (``analytics["held"][id]``).
+        weights: weight of each rank, best first.
+        universe: the assets, in universe order (the columns, and the stacking order of the chart).
+
+    Returns:
+        A DataFrame (opening date x asset) of weights; each row sums to sum(weights).
+    """
+    picks = pd.DataFrame(list(held.values()), index=pd.to_datetime(list(held.keys())))
+    return allocation(picks, weights, universe)
+
+
+def draw_allocation(ax, alloc, end, title, fontsize=8.5):
+    """Notebook-style allocation chart: each asset's weight over time as a stacked area, stepped at month ends.
+
+    As in `top_n_strategy.ipynb` cell 17: a ``stackplot`` with ``step="post"`` (a weight holds until the next
+    month end), one fixed colour per asset (`ASSET_COLORS`, CASH grey) and a legend giving each asset's
+    average weight over the period. Assets never held are left out.
+
+    Args:
+        ax: the matplotlib axes to draw on.
+        alloc: weights per holding month (`allocation_frame`), indexed by opening month end.
+        end: the last day of the period; the final month's weights are drawn up to it.
+        title: chart title.
+        fontsize: legend font size.
+    """
+    frame = alloc.loc[:, alloc.sum() > 0]
+    frame = pd.concat([frame, frame.iloc[[-1]].set_axis([pd.Timestamp(end)])])   # hold the last month to `end`
+    avg = alloc.loc[:, frame.columns].mean()
+    ax.stackplot(frame.index, frame.T.to_numpy(), step="post",
+                 colors=[ASSET_COLORS.get(t, "#444444") for t in frame.columns],
+                 labels=[f"{t} (avg {avg[t] * 100:.0f}%)" for t in frame.columns])
+    ax.set_ylim(0, 1)
+    ax.set_xlim(frame.index[0], frame.index[-1])
+    ax.yaxis.set_major_formatter(mtick.PercentFormatter(1.0, decimals=0))
+    ax.set_title(title, loc="left", fontsize=13, fontweight="bold", color="#222222")
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.tick_params(labelsize=9)
+    ax.legend(fontsize=fontsize, frameon=False, loc="upper left", bbox_to_anchor=(1.0, 1.0))
 
 
 def assert_cache_confined():
@@ -250,28 +298,19 @@ def render(kind, out_dir, data):
         _style(ax, f"{100 - w}% SPY + {w}% strategy vs SPY alone (rebalanced daily)")
         ax.legend(fontsize=8.5, frameon=False)
 
-    elif kind == "holdings":
-        # Why it worked: the top strategy's growth, colored by the asset held in each month, against SPY and QQQ.
+    elif kind in ("allocation", "allocation_wide"):
+        # Why it worked: the top strategy's weight in each asset over time (the notebook's allocation chart).
+        # "allocation_wide" is the same chart in a short, wide frame for the code-drawn allocation page.
+        if kind == "allocation_wide":
+            fig.set_size_inches(11, 3.5)
         top = data.final[0]
-        held = pd.Series(data.analytics["held"][top])
-        held.index = pd.to_datetime(held.index)
-        equity = (1 + r[top]).cumprod() * 10_000
-        opens = list(held.index)
-        for o, c, asset in zip(opens, opens[1:] + [r.index[-1]], held):
-            seg = equity.loc[o:c]
-            ax.plot(seg, color=ASSET_COLORS.get(asset, "#444444"), lw=2.4)
-        # Benchmarks in brown and black here: the asset palette already uses orange, blue and grey for SPY, QQQ and CASH.
-        for bench, shade in (("SPY", "#8c564b"), ("QQQ", "#000000")):
-            ax.plot((1 + r[bench]).cumprod() * 10_000, color=shade, lw=1.3, ls="--", label=f"{bench} buy & hold")
-        for asset in [a for a in ASSET_COLORS if a in set(held)]:
-            ax.plot([], [], color=ASSET_COLORS[asset], lw=3, label=f"holding {asset}")
-        ax.set_yscale("log")
-        ax.yaxis.set_major_locator(mtick.LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
-        ax.yaxis.set_major_formatter(mtick.StrMethodFormatter("${x:,.0f}"))
-        ax.yaxis.set_minor_formatter(mtick.NullFormatter())
-        _style(ax, f"What {data.short(top)} held: growth of $10,000 colored by holding", pct_y=False)
-        ax.legend(fontsize=8.5, frameon=False, loc="upper left", ncol=2)
-        ax.set_xlabel("Hypothetical backtest; no trading costs", fontsize=8.5, color="#595959")
+        weights = data.analytics.get("weights", RankingConfig().weights)
+        alloc = allocation_frame(data.analytics["held"][top], weights, RankingConfig().universe)
+        split = "/".join(f"{w * 100:g}" for w in weights)
+        draw_allocation(ax, alloc, r.index[-1], f"{data.short(top)}: allocation over time ({split} on the top "
+                        f"{len(weights)})")
+        ax.set_xlabel("Weights set at each month end; hypothetical backtest, no trading costs", fontsize=8.5,
+                      color="#595959")
 
     elif kind == "pitch_performance":
         # The top strategy, the SPY + strategy blend, and the two benchmarks (pitchbook page 3).

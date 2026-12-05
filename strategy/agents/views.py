@@ -74,6 +74,38 @@ def stream_keys(ctx):
     return {sid: stream_key(ctx.returns[sid]) for sid in ctx.specs if sid in ctx.returns.columns}
 
 
+def holding_detail(ctx, sid):
+    """What strategy `sid` held over the scored window, for the agents' ``strategy_detail`` tools.
+
+    Records the average weight of each asset in ``ctx.facts["asset_weight"][sid]`` (full precision), which
+    also marks `sid` as shown in detail, so its numbers may be cited (`ranking.citable_ids`).
+
+    Args:
+        ctx: the run context; ``ctx.picks[sid]`` must exist.
+        sid: the strategy id.
+
+    Returns:
+        Display-ready dict: months scored, each asset's average weight and share of months held (at any
+        weight), months with any CASH, how many months the set of holdings changed, the last 3 months'
+        holdings and the current signal (holdings written best rank first, e.g. "QQQ/GLD/TLT").
+    """
+    weights = ctx.cfg.ranking.weights
+    picks = scored_picks(ctx.picks[sid], ctx.window_start)
+    assets = dict.fromkeys(picks.to_numpy().ravel())
+    avg = {a: float(sum(w * (picks[k] == a).mean() for k, w in enumerate(weights))) for a in assets}
+    held = {a: float((picks == a).any(axis=1).mean()) for a in assets}
+    ctx.facts.setdefault("asset_weight", {})[sid] = avg
+    sets = picks.apply(frozenset, axis=1)
+    current = ctx.picks[sid]
+    split = "/".join(f"{w * 100:g}" for w in weights)
+    return {"months_held": len(picks), "weights_by_rank": f"{split}%",
+            "average_weight_each_asset": {a: f"{v * 100:.1f}%" for a, v in sorted(avg.items(), key=lambda kv: -kv[1])},
+            "share_of_months_each_asset_held": {a: f"{held[a] * 100:.1f}%" for a in sorted(avg, key=lambda a: -avg[a])},
+            "months_with_changed_holdings": int((sets != sets.shift()).iloc[1:].sum()),
+            "last_3_held": {str(d.date()): "/".join(r) for d, r in picks.tail(3).iterrows()},
+            "current_signal": {str(current.index[-1].date()): "/".join(current.iloc[-1])}}
+
+
 def leader_mix(picks, window_start):
     """Share of scored months each ETF was the top-ranked pick (display-ready, best first)."""
     led = scored_picks(picks, window_start)[0].value_counts(normalize=True)

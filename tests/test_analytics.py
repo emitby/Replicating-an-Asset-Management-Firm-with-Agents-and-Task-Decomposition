@@ -2,7 +2,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from strategy.analytics import (compute_window, max_drawdown, portfolio_fit, series_metrics,
+from strategy.analytics import (attribution, calendar_monthly, compute_window, max_drawdown, monthly_returns,
+                                monthly_stats, portfolio_fit, series_metrics,
                                 window_slice)
 from strategy.config import WINDOWS
 
@@ -68,3 +69,35 @@ def test_portfolio_fit(offline_run):
     mix = 0.8 * r["SPY"] + 0.2 * r[sid]
     assert fit["blends"][sid]["total_return"] == pytest.approx((1 + mix).prod() - 1)
     assert fit["spy"]["total_return"] == pytest.approx((1 + r["SPY"]).prod() - 1)
+
+
+def test_monthly_stats_notebook_definitions():
+    """Total return, std x sqrt(12), drawdown against a peak floored at the start, correlation (n/a for CASH)."""
+    m = pd.DataFrame({"SPY": [0.10, -0.20, 0.05], "X": [-0.10, 0.10, 0.0], "CASH": [0.0, 0.0, 0.0]})
+    s = monthly_stats(m)
+    assert s.at["SPY", "total_return"] == pytest.approx(1.1 * 0.8 * 1.05 - 1)
+    assert s.at["SPY", "volatility"] == pytest.approx(m["SPY"].std() * np.sqrt(12))
+    assert s.at["SPY", "max_drawdown"] == pytest.approx(0.88 / 1.1 - 1)
+    assert s.at["X", "max_drawdown"] == pytest.approx(-0.10)          # a fall from the start counts
+    assert s.at["X", "corr_spy"] == pytest.approx(m["X"].corr(m["SPY"]))
+    assert np.isnan(s.at["CASH", "corr_spy"]) and s.at["CASH", "total_return"] == 0
+
+
+def test_attribution_contributions_add_up(offline_run):
+    """Weight x asset return, summed over assets, is each month's strategy return."""
+    ctx = offline_run
+    sid = ctx.pm["final"]["final"][0]
+    px = ctx.prices[list(ctx.cfg.ranking.etfs)]
+    att = attribution(ctx.returns, ctx.picks, [sid], px, ctx.cfg.ranking.weights)[sid]
+    monthly = monthly_returns(ctx.returns[sid], ctx.picks[sid])
+    assert sum(a["contribution"] for a in att["by_asset"].values()) == pytest.approx(monthly.sum())
+    assert sum(a["average_weight"] for a in att["by_asset"].values()) == pytest.approx(1.0)
+    assert "/" in att["worst_months"][0]["held"]
+
+
+def test_calendar_monthly_matches_holding_months(offline_run):
+    ctx = offline_run
+    sid = ctx.pm["final"]["final"][0]
+    m = calendar_monthly(ctx.returns, ctx.prices, [sid], ctx.cfg.ranking.universe)
+    assert m[sid].to_numpy() == pytest.approx(monthly_returns(ctx.returns[sid], ctx.picks[sid]).to_numpy())
+    assert (m["CASH"] == 0).all() and m.index[-1] == ctx.returns.index[-1]

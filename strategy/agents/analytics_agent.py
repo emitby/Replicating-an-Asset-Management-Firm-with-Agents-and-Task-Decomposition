@@ -15,13 +15,13 @@ from strategy.guardrails import check_text
 from strategy.paths import write_json
 from strategy.ranking import rule_text, run_strategy
 
-PROMPT = """You are the Analytics Agent at Agentic Capital Management, an AI-run research pipeline. The Portfolio Manager Agent has chosen {top} final strategies from a monthly top-ETF rotation family. The rule: {rule}
+PROMPT = """You are the Analytics Agent at Agentic Capital Management, an AI-run research pipeline. The Portfolio Manager Agent has chosen {top} final strategies from a monthly top-3 ETF rotation family. The rule: {rule}
 
 Your job:
 1. Compute metrics for the final strategies, SPY and QQQ over every window: {windows} (SI = the whole common backtest window). 1Y shows the one-year total return.
 2. Run calendar_and_growth: calendar-year returns and the growth of $10,000.
 3. Run portfolio_fit: each final strategy's correlation with SPY, QQQ, TLT and GLD, and a blend of {spy_w}% SPY + {strat_w}% strategy against SPY alone.
-4. Run drawdowns_and_attribution: what each strategy held and what each holding earned, its returns in SPY's worst months, its own worst months, and what it held through its maximum drawdown.
+4. Run drawdowns_and_attribution: what each strategy held, at what weight, and what each holding contributed, its returns in SPY's worst months, its own worst months, and what it held through its maximum drawdown.
 5. Save 5 to 9 findings: one sentence each, specific and balanced. Cover returns against SPY and QQQ; which holdings drove the outperformance; whether the rotation limited drawdowns (state plainly how its max drawdown compares with SPY's and QQQ's, and how it did in SPY's worst months); how results vary by period; and at least one finding on how the strategies could fit in a diversified portfolio (correlation or the blend). An investment committee will read them.
 
 Rules: quote numbers exactly as the tools display them (percentages to 1 decimal, ratios to 2), or rounded further. Never compute new numbers yourself: no differences, averages or ratios that a tool didn't return. Saving checks every number and rejects any it can't find in the results. Don't promise future returns."""
@@ -94,17 +94,22 @@ def build(ctx):
         ctx.record("drawdowns_and_attribution")
         for sid in ids:
             if sid not in ctx.picks:   # picks aren't saved; recompute after a reload
-                ctx.picks[sid] = run_strategy(ctx.prices[list(cfg.etfs)], ctx.specs[sid], cfg.universe)[1]
-        result = attribution(ctx.returns, ctx.picks, ids)
-        # The asset held in each scored holding month (opening date -> ticker), for the holdings chart
-        held = {sid: {str(d.date()): row[0] for d, row in views.scored_picks(ctx.picks[sid], ctx.window_start).iterrows()}
+                ctx.picks[sid] = run_strategy(ctx.prices[list(cfg.etfs)], ctx.specs[sid], cfg.universe,
+                                              cfg.weights)[1]
+        result = attribution(ctx.returns, ctx.picks, ids, ctx.prices[list(cfg.etfs)], cfg.weights)
+        # The assets held in each scored holding month, best rank first (opening date -> [tickers]), for the
+        # allocation charts and the "why it won" page; weights come from cfg.weights
+        held = {sid: {str(d.date()): list(row) for d, row in views.scored_picks(ctx.picks[sid], ctx.window_start).iterrows()}
                 for sid in ids}
         ensure()
         with ctx.lock:
             ctx.analytics["attribution"] = result
             ctx.analytics["held"] = held
+            ctx.analytics["weights"] = list(cfg.weights)
         return {"labels": labels(), "note": "Months are holding months (month-end to month-end close), labelled "
-                "by the month they end in. Drawdown depth here is from daily closes.",
+                "by the month they end in. 'held' lists that month's three holdings best first, weighted "
+                f"{'/'.join(f'{w * 100:g}' for w in cfg.weights)}%. An asset's contribution is the sum over months "
+                "of its weight times its return. Drawdown depth here is from daily closes.",
                 "strategies": {sid: display(a) for sid, a in result.items()}}
 
     def save(findings):

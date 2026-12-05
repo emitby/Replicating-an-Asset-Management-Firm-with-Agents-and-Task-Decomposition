@@ -49,7 +49,7 @@ FEEDBACK_TOPICS = {
 }
 HARSH_CONS = {"drawdowns": ("drawdown",), "volatility": ("volatil",), "no trading costs": ("cost",),
               "hindsight or overfitting": ("hindsight", "overfit", "cherry", "data-min", "data min"),
-              "concentration": ("concentrat", "single etf", "one etf"), "lagging SPY": ("lag",)}
+              "concentration": ("concentrat", "three etf", "three asset", "three holding"), "lagging SPY": ("lag",)}
 
 PROMPT = """You are the Portfolio Manager Agent at Agentic Capital Management, an AI-run research pipeline. You direct the Research Agent over two rounds.
 
@@ -57,7 +57,7 @@ The objective: find the strategies with the highest total return relative to SPY
 
 Round 1:
 1. Read the Research Agent's message (in your task) and call get_results(round=1). Use strategy_detail where it helps you judge a strategy.
-2. Call select_top5 with the top {top} distinct strategies by total return. Settings that made exactly the same picks every month ("twins", listed by get_results) count once: pick the listed id, not its twin. The ranking is computed in code and only the exact top {top} is accepted. For each, give a one-sentence rationale, one Pro and one Con.
+2. Call select_top5 with the top {top} distinct strategies by total return. Settings that made exactly the same holdings every month ("twins", listed by get_results) count once: pick the listed id, not its twin. The ranking is computed in code and only the exact top {top} is accepted. For each, give a one-sentence rationale, one Pro and one Con.
 3. Call propose_strategies with exactly {k} NEW parameter sets for the Research Agent to test. Round 1 already covered every MA term {grid_lo}-{grid_hi} x lookback {grid_lo}-{grid_hi} months, so each proposal goes beyond it on at least one axis; extend what worked (for example, the strong region next to the top cells), and state a hypothesis, a Pro and a Con for each. Allowed: ma {ma_lo}-{ma_hi} months; lookback {lb_lo}-{lb_hi} months. A proposal must be new and must have enough price history to trade over the whole common window (long MA terms plus long lookbacks don't); the tool tells you if not. Include a short message_to_research.
 
 Round 2:
@@ -66,7 +66,7 @@ Round 2:
 3. Call write_meeting: a simulated one-page meeting script of {lo}-{hi} lines between the Portfolio Manager Agent, the Research Agent and the Analytics Agent. It must cover what is being compared, the objective, the rationale for the strategies picked, and the risks (drawdown, volatility, SPY as the benchmark). All three speak at least twice.
 4. Call write_feedback with two simulated one-page scripts ({flo}-{fhi} lines each) in which you, the Portfolio Manager Agent, review the analyst agents' (Research Agent and Analytics Agent) work, and they reply:
    - constructive: positive and encouraging, especially about the correlation profiles (the corr_spy figures, for example against QQQ's) and the returns earned by rotating across the macro basket of stocks, bonds, gold, oil and cash.
-   - harsh: you are cruel and harsh. Tear into the analysts' process as sloppy, using the strategies' real cons (for example deep drawdowns, high volatility, no trading costs, hindsight selection from many tested combinations, single-ETF concentration, years it lagged SPY), and imply they should be fired for it. The targets are AI agents, so no slurs and nothing about protected characteristics.
+   - harsh: you are cruel and harsh. Tear into the analysts' process as sloppy, using the strategies' real cons (for example deep drawdowns, high volatility, no trading costs, hindsight selection from many tested combinations, concentration in three holdings, years it lagged SPY), and imply they should be fired for it. The targets are AI agents, so no slurs and nothing about protected characteristics.
 
 Rules: quote only numbers the tools return, exactly as displayed (percentages to 1 decimal, ratios to 2), or a strategy's MA term and lookback as whole months. Never compute new numbers yourself. Name the strategy every figure belongs to; a range must be the true minimum and maximum of the strategies you name. No promises about future returns, no urgency, no names of people. If a tool rejects your input, fix exactly what it reports and resubmit. When done, reply with one line."""
 
@@ -122,12 +122,8 @@ def build(ctx, round_):
             raise ToolError(f"Unknown strategy {id!r}.")
         ctx.record("strategy_detail", id=id)
         if id not in ctx.picks:
-            ctx.picks[id] = run_strategy(px(), ctx.specs[id], cfg.universe)[1]
-        picks = views.scored_picks(ctx.picks[id], ctx.window_start)
-        led = picks[0].value_counts(normalize=True)
-        ctx.facts.setdefault("leader_share", {})[id] = {t: float(v) for t, v in led.items()}
-        return {**views.row(ctx, id), "share_of_months_each_asset_held": {t: f"{v * 100:.1f}%" for t, v in led.items()},
-                "switches": int((picks[0] != picks[0].shift()).iloc[1:].sum())}
+            ctx.picks[id] = run_strategy(px(), ctx.specs[id], cfg.universe, cfg.weights)[1]
+        return {**views.row(ctx, id), **views.holding_detail(ctx, id)}
 
     def select_top5(picks):
         if round_ != 1 or "get_results" not in ctx.calls:
@@ -153,7 +149,7 @@ def build(ctx, round_):
             spec = StrategySpec(p["ma"], p["lookback"])
             try:
                 validate_proposal(spec, cfg, existing)
-                rets, _ = run_strategy(px(), spec, cfg.universe)
+                rets, _ = run_strategy(px(), spec, cfg.universe, cfg.weights)
                 if rets.index[0] > ctx.window_start:
                     raise RankingError(f"{spec.id} needs more history: its first trading day is "
                                        f"{rets.index[0].date()}, after the window start {ctx.window_start.date()}. "
@@ -252,7 +248,8 @@ def build(ctx, round_):
     tools = [
         Tool("get_results", "Ranked results for this round, with SPY and QQQ buy & hold.",
              schema({"round": {"type": "integer", "enum": [round_]}}, ["round"]), get_results),
-        Tool("strategy_detail", "Detail for one strategy: metrics, how often each ETF led, leader changes.",
+        Tool("strategy_detail", "Detail for one strategy: metrics, each asset's average weight and months held, "
+             "months with changed holdings.",
              schema({"id": {"type": "string"}}, ["id"]), strategy_detail),
     ]
     if round_ == 1:

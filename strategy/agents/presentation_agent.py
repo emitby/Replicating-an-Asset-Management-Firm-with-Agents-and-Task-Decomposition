@@ -33,11 +33,12 @@ SECTION_RULES = {
                                                                                "ma term"))],
     # User questions: why does it work, and does it limit drawdowns?
     "drivers": [("the holdings that drove the return", ("uso", "gld", "tlt", "qqq", "ief", "oil", "gold", "treasur")),
+                ("the allocation over time (weights of the three holdings)", ("allocat", "weight")),
                 ("how it did in SPY's worst months", ("worst month",))],
     "risk": [("drawdowns", ("drawdown",)), ("no trading costs", ("cost",)),
              ("selection with hindsight across many tested strategies", ("hindsight", "in-sample", "selection bias")),
-             ("single-asset concentration (one holding at a time, e.g. oil)", ("concentrat", "single", "one asset",
-                                                                              "one etf", "oil"))],
+             ("concentration (only three holdings, half the capital in one, e.g. oil)",
+              ("concentrat", "three", "50%", "half", "oil"))],
     "diversification": [("diversification", ("diversif",)), ("correlation with SPY", ("correlat",)),
                         # Balance on the page itself, not only in the footer (visual review: the section was one-sided).
                         ("a caveat on the same slides: hindsight selection or the years it lagged SPY",
@@ -47,7 +48,7 @@ SECTION_RULES = {
 PROMPT = """You are the Presentation Agent at Agentic Capital Management. You write the slides of the "{title}" for an investment committee. Code renders the PDF and owns these pages, so do NOT write slides for them: page 1 (how the agents produced the deck), the workflow flowchart, the harness/hooks and guardrails/evals pages, the simulated strategy meeting, the decision log of the Research <-> Portfolio Manager exchange, the two analysis-table pages, the team pages and the disclosures.
 
 The strategy: {rule}
-The process: the Research Agent backtested every MA term x lookback combination, the Portfolio Manager Agent picked the top 5 distinct strategies by total return vs SPY (settings with identical monthly picks, "twins", count once), proposed 5 new parameter sets beyond the grid, the Research Agent ran them, and any that beat the weakest of the top 5 replaced it.
+The process: the Research Agent backtested every MA term x lookback combination, the Portfolio Manager Agent picked the top 5 distinct strategies by total return vs SPY (settings with identical monthly holdings, "twins", count once), proposed 5 new parameter sets beyond the grid, the Research Agent ran them, and any that beat the weakest of the top 5 replaced it.
 
 Steps:
 1. Call list_metrics and get_dialogue. Read them fully.
@@ -58,12 +59,12 @@ Steps:
 
 Section content:
 - executive_summary: what was tested, the final line-up and how it compares with SPY and QQQ, its correlation with SPY (the corr_spy figures), and the main trade-off.
-- strategy: how the monthly ranking works: the SMA term and lookback (both in months), the single holding, and CASH (held only when every ETF's moving average is falling).
+- strategy: how the monthly ranking works: the SMA term and lookback (both in months), the three holdings weighted 50/30/20 by rank and reset each month end, and CASH (one of the three only when fewer than three ETFs have a rising moving average).
 - round1: what the {n} settings showed, with 'Pro:' and 'Con:' bullets (start the bullet with them). Say whether the best cells sit in a broad strong region (the neighbourhood figures in round1_robustness) or are isolated peaks, and how they ranked in each half of the window: a single best cell from a large search is partly luck, a strong region less so.
 - pm_selection: how the PM chose the top 5 (highest total return, twins counted once) and why it proposed each new parameter set.
 - round2: what the proposals changed and whether they replaced anything.
-- drivers: why it worked, from drivers in list_metrics: which holdings drove the return (months held and compounded return by asset), how it did in SPY's worst months, and what it held in its own worst months. Use the holdings chart.
-- risk: drawdowns and volatility vs SPY and QQQ (say plainly whether its max drawdown is deeper or shallower than theirs), no trading costs, single-asset concentration (one holding at a time, including oil), and that the strategies were selected with hindsight from many tested on one period.
+- drivers: why it worked, from drivers in list_metrics: which holdings drove the return (average weight, months held and contribution by asset), how the allocation moved over time, how it did in SPY's worst months, and what it held in its own worst months. Use the allocation chart.
+- risk: drawdowns and volatility vs SPY and QQQ (say plainly whether its max drawdown is deeper or shallower than theirs), no trading costs, concentration (only three holdings, with half the capital in the top-ranked one, which has included oil), and that the strategies were selected with hindsight from many tested on one period.
 - diversification: a positive, persuasive marketing section on how this strategy can fit in a diversified portfolio, for example as a satellite next to a core equity holding: its rotation across stocks, bonds, gold, oil and cash, its correlations, and the SPY blend. Lead with the correlation with SPY (corr_spy): it is the core of the diversification case; contrast it with QQQ's correlation with SPY. Be enthusiastic but factual, and keep one balancing bullet on these slides (the results were selected with hindsight, and the years it lagged SPY). Describe; don't instruct the reader ("investors could", not "diversify").
 
 Rules:
